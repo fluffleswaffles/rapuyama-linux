@@ -36,6 +36,7 @@ TOOLS  ?= $(TOP)/tools
 WORK   ?= $(TOP)/work
 DL     ?= $(WORK)/dl
 DTS    ?= $(BOOT)/e5.dts
+GM_DTS ?= $(BOOT)/e5-gm.dts
 KCONFIG_BASE ?= $(HERE)/e6.config
 OUT    := $(abspath $(KOUT))
 
@@ -168,6 +169,7 @@ INITRAMFS_FILES ?= \
 	/bin/e5-dhcp|$(INITD)/e5-dhcp.sh|755 \
 	/bin/brightness|$(INITD)/e5-brightness.sh|755 \
 	/bin/blank|$(INITD)/e5-blank.sh|755 \
+	/bin/gmsession|$(INITD)/gmsession|755 \
 	/etc/sdtools.sh|$(INITD)/sdtools.sh|644 \
 	/etc/e5-welcome|$(INITD)/e5-welcome|644
 
@@ -242,6 +244,10 @@ $(OUT)/e5.dtb: $(DTS)
 	mkdir -p $(@D)
 	$(DTC) -I dts -O dtb -o $@ $<
 
+dtb-gm: $(OUT)/e5-gm.dtb
+$(OUT)/e5-gm.dtb: $(GM_DTS)
+	mkdir -p $(@D)
+	$(DTC) -I dts -O dtb -o $@ $<
 # ----------------------------------------------------------------- initramfs
 # the asm /sbin/init fallback, built with the same cross compiler (only when
 # INIT_BIN is the default; point it at a ready made binary to skip this)

@@ -8,7 +8,6 @@
 #
 # without it: the sign of life, sleep 30 s then a warm reboot (soc reset):
 # unlike a power off it keeps the ram, so ramread.sis can pull the whole log
-export ENV=/etc/sdtools.sh # SD helpers as shell functions.
 /bin/busybox --install -s /bin
 /bin/busybox --install -s /sbin
 mkdir -p /proc /sys /dev /tmp /root /run
@@ -32,6 +31,8 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root TERM=vt100 PS1="$dev:\\w# "
 # busybox line editing only does utf-8 (cyrillic in weston-terminal) with this
 export LANG=C.UTF-8
 hostname $dev
+# SD helpers (mntsd, umntsd, bootsd, sdrun) as functions, also for the interactive shells
+[ -r /etc/sdtools.sh ] && { . /etc/sdtools.sh; export ENV=/etc/sdtools.sh; }
 # E5 sd rootfs: /usr first, so alpine's less, setfont ... win over the busybox
 # links /bin gets below
 [ "$dev" = e5 ] && [ -n "$E6_ROOT" ] && export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -41,7 +42,7 @@ log() { echo "$dev: $*" > /dev/kmsg; }
 # the "alive" heartbeat is written by the kernel straight into ramcon now
 # (mach-rapuyama, every 10 s), so it no longer floods the console
 
-log "init.sh v8 (usb shell + weston, tty1 shell as fallback)${E6_ROOT:+, on the sd rootfs}"
+log "init.sh v9 (usb shell + weston, gmenu2x session or tty1 shell)${E6_ROOT:+, on the sd rootfs}"
 
 # keep the diagnostic command across switch_root without modifying the card
 if [ -r /etc/e6-check.sh ] && [ -z "$E6_ROOT" ]; then
@@ -103,6 +104,36 @@ shutdown_to() {
 trap 'shutdown_to reboot' TERM
 trap 'shutdown_to poweroff' USR2
 trap 'shutdown_to poweroff' USR1
+
+# bootsd: switch to the card rootfs on request (switch_root has to run in pid 1)
+sd_switch() {
+	[ -z "$E6_ROOT" ] || return
+	r=$(cat /tmp/bootsd.dev 2>/dev/null)
+	[ -b "$r" ] || { log "bootsd: no device"; return; }
+	mkdir -p /newroot
+	for t in btrfs ext4; do
+		mount -t $t -o noatime "$r" /newroot 2>/dev/kmsg && break
+	done
+	i=
+	for f in /init /sbin/init; do
+		[ -x /newroot$f ] && { i=$f; break; }
+	done
+	if [ -z "$i" ]; then
+		log "bootsd: no init on $r, staying here"
+		umount /newroot 2>/dev/null
+		return
+	fi
+	log "bootsd: switching to $r ($i)"
+	kill -TERM -1; sleep 1; kill -KILL -1
+	for d in dev proc sys tmp; do
+		mkdir -p "/newroot/$d"
+		mount -o move "/$d" "/newroot/$d"
+	done
+	umount /run
+	export E6_ROOT=1
+	exec switch_root /newroot "$i"
+}
+trap 'sd_switch' HUP
 
 # what the usb side looks like, into the kernel log
 usb_state() {
@@ -248,8 +279,8 @@ fb_test() {
 	fi
 }
 
-# shell on the phone's own screen (fbcon = tty1) + keypad. respawns on exit
-screen_shell() {
+# screen + keypad setup shared by the tty1 shell and the gmenu2x session
+screen_prep() {
 	n=0
 	while [ ! -c /dev/tty1 ] && [ "$n" -lt 10 ]; do
 		n=$((n + 1))
@@ -280,6 +311,11 @@ screen_shell() {
 	# light (gazoo-pwm0) to fb0: the console blank (consoleblank=) turns
 	# both off, any key turns them on
 	[ "$dev" = e5 ] && echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null
+}
+
+# shell on the phone's own screen (fbcon = tty1) + keypad. respawns on exit
+screen_shell() {
+	[ -n "$SCREEN_PREPPED" ] || screen_prep
 	# E5 sd rootfs: through busybox login, which resets the SIGINT that
 	# this background job leaves ignored (else ^C does nothing)
 	e5sh=sh
@@ -298,6 +334,33 @@ screen_shell() {
 		fi
 		sleep 1
 	done
+}
+
+# GMenu2X as the phone's UI (cmdline e6.gm=<dir with gmenu2x, fixcon, gmsession ...>).
+# It owns tty1 alone: no shell competes for the console, which is what made
+# SIGHUP kill the menu and left the tty1 shell without a controlling tty.
+#   e6.rescuekey=<evdev code>  hold it 2 s: kill the menu + its apps, menu restarts
+# Poweroff in the menu (exit 0) or 5 quick crashes in a row fall back to the tty1 shell.
+gm_session() {
+	gmdir=$1
+	[ -d "$gmdir" ] || mntsd > /dev/null 2>&1
+	if [ ! -x "$gmdir/gmenu2x" ]; then
+		log "gmenu2x: no $gmdir/gmenu2x, tty1 shell instead"
+		screen_shell
+		return
+	fi
+	screen_prep
+	SCREEN_PREPPED=1
+	rk=$(sed -n 's/.*e6\.rescuekey=\([^ ]*\).*/\1/p' /proc/cmdline)
+	if [ -n "$rk" ] && command -v $gmdir/escd > /dev/null; then
+		FIXCON="$gmdir/fixcon" $gmdir/escd -k "$rk" &
+	else
+		log "gmenu2x: no e6.rescuekey / escd, running without the rescue key"
+	fi
+	log "gmenu2x session on tty1 ($gmdir)"
+	GM_DIR=$gmdir /bin/gmsession 2>&1 | to_kmsg gmsession
+	log "gmsession ended, shell on tty1"
+	screen_shell
 }
 
 # every line of a program's output into the kernel log (klog.bin), tagged
@@ -361,7 +424,12 @@ if grep -q e6.usbsh /proc/cmdline; then
 				sleep 1
 			done
 		fi
-		screen_shell
+		gmdir=$(sed -n 's/.*e6\.gm=\([^ ]*\).*/\1/p' /proc/cmdline)
+		if [ -n "$gmdir" ]; then
+			gm_session "$gmdir"
+		else
+			screen_shell
+		fi
 	} &
 	# stay pid 1. wait returns on a signal, so the traps above run right away
 	while true; do
