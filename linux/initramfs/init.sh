@@ -94,10 +94,38 @@ log "swap: $(grep -v ^Filename /proc/swaps | awk '{printf "%s %s kB, ", $1, $3}'
 # reboot / poweroff / halt typed in the shell: busybox signals pid 1 (TERM =
 # reboot, USR2 = poweroff, USR1 = halt), and pid 1 is this script. stop
 # everything, sync, then do it for real. reboot = warm reset back to symbian
+#
+# the card is unmounted first. with every process dead nothing can hold it busy, so no
+# manual "kill everything / wifi off" is needed. a mount that still refuses is remounted
+# read-only (flushes the data and clears the dirty state)
+unmount_cards() {
+	sync
+	grep '^/dev/mmcblk' /proc/mounts | while read src mp rest; do
+		if [ "$mp" = / ]; then
+			mount -o remount,ro / 2>/dev/null
+			continue
+		fi
+		ok=
+		for try in 1 2 3; do
+			umount "$mp" 2>/dev/null && { ok=1; break; }
+			sleep 1
+		done
+		if [ -n "$ok" ]; then
+			log "unmounted $mp"
+		elif mount -o remount,ro "$mp" 2>/dev/null; then
+			log "$mp was busy, left read-only"
+		else
+			log "can't unmount $mp"
+		fi
+	done
+}
 shutdown_to() {
 	log "$1 requested"
 	kill -TERM -1 2>/dev/null
 	sleep 1
+	kill -KILL -1 2>/dev/null
+	sleep 1
+	unmount_cards
 	sync
 	"$1" -f
 }
@@ -343,6 +371,14 @@ screen_shell() {
 # Poweroff in the menu (exit 0) or 5 quick crashes in a row fall back to the tty1 shell.
 gm_session() {
 	gmdir=$1
+	# e5_wlan_files mounts the same card read-only in the background; a second mount of
+	# that device with the other ro/rw state fails ("Can't mount, would change RO state").
+	# wait for it to finish (it unmounts again) before mntsd
+	n=0
+	while [ "$dev" = e5 ] && [ ! -e /tmp/.wlan_files_done ] && [ "$n" -lt 30 ]; do
+		n=$((n + 1))
+		sleep 1
+	done
 	[ -d "$gmdir" ] || mntsd > /dev/null 2>&1
 	if [ ! -x "$gmdir/gmenu2x" ]; then
 		log "gmenu2x: no $gmdir/gmenu2x, tty1 shell instead"
@@ -352,7 +388,7 @@ gm_session() {
 	screen_prep
 	SCREEN_PREPPED=1
 	rk=$(sed -n 's/.*e6\.rescuekey=\([^ ]*\).*/\1/p' /proc/cmdline)
-	if [ -n "$rk" ] && command -v $gmdir/escd > /dev/null; then
+	if [ -n "$rk" ] && command -v "$gmdir/escd" > /dev/null; then
 		FIXCON="$gmdir/fixcon" $gmdir/escd -k "$rk" &
 	else
 		log "gmenu2x: no e6.rescuekey / escd, running without the rescue key"
@@ -414,7 +450,7 @@ gui() {
 if grep -q e6.usbsh /proc/cmdline; then
 	usb_shell &
 	[ "$dev" = e5 ] && [ -x /bin/e5-dhcp ] && usb_net &
-	[ "$dev" = e5 ] && { e5_wlan_files; wlan_net; } &
+	[ "$dev" = e5 ] && { e5_wlan_files; : > /tmp/.wlan_files_done; wlan_net; } &
 	# after the test pattern, else the pattern lands on top of the shell.
 	# e6.nogui on the cmdline = straight to the screen shell
 	{
