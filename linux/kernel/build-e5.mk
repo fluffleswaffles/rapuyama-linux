@@ -72,6 +72,62 @@ KCFG_ENABLE  ?= FB FB_DEVICE FB_RAPUYAMA_E5 FRAMEBUFFER_CONSOLE FONTS \
 KCFG_DISABLE_EXTRA ?=
 KCFG_ENABLE_EXTRA  ?=
 KCFG_RAW ?=
+
+# ---- slim kernel (build-e5.sh slim(): e6.config is a raspberry pi based, multi-platform
+# config; drop what the E5 can't use, keep/add what the goals need). SLIM=0 = the full
+# e6.config (what the images before the slim one were built from). The disable list is
+# applied before the enable lists, so anything in KCFG_ENABLE_EXTRA wins over it
+SLIM ?= 1
+SLIM_DISABLE ?= \
+	ARCH_MULTI_V7 ARCH_BCM ARCH_BCM2835 RASPBERRYPI_FIRMWARE BCM2835_MBOX MAILBOX \
+	BCM_VIDEOCORE BCM2835_VCHIQ VCHIQ_CDEV CMA DMA_CMA \
+	INPUT_TOUCHSCREEN KEYBOARD_RAPUYAMA KEYBOARD_GPIO_POLLED LEDS_E6_KEYBOARD NEW_LEDS \
+	I2C_BCM2835 I2C_BRCMSTB SPI_BCM2835 SPI_BCM2835AUX MMC_BCM2835 MMC_SDHCI MMC_SDHCI_IPROC \
+	PWM_BCM2835 PINCTRL_BCM2835 GPIO_RASPBERRYPI_EXP BCM2711_THERMAL BCM2835_THERMAL THERMAL HWMON \
+	SERIAL_8250 SERIAL_AMBA_PL011 PWRSEQ_EMMC \
+	USB HID SCSI ETHERNET PHYLIB SERIO INPUT_MOUSE KEYBOARD_ATKBD BT MEDIA_SUPPORT \
+	WLAN_VENDOR_ATMEL WLAN_VENDOR_MEDIATEK \
+	NFS_FS NFSD IP_PNP EXT2_FS RD_BZIP2 RD_LZMA RD_XZ RD_LZO RD_LZ4 RD_ZSTD \
+	KGDB KPROBES PROFILING PERF_EVENTS CPU_FREQ \
+	KALLSYMS_ALL DYNAMIC_DEBUG SLUB_DEBUG SCHED_DEBUG IO_URING KEXEC IPV6_SIT GPIO_SYSFS \
+	CGROUP_FREEZER CGROUP_DEVICE CGROUP_CPUACCT CGROUP_PERF \
+	ZSWAP MEMCG ZRAM_WRITEBACK ZRAM_TRACK_ENTRY_ACTIME ZRAM_BACKEND_LZ4 ZRAM_BACKEND_ZSTD \
+	CRYPTO_LZ4 CRYPTO_ZSTD BTRFS_FS ZRAM_DEF_COMP_LZ4
+# tailscale (tun + policy routing), a firewall (nftables, ct mark for tailscale's
+# connmark rules), ext4 root, zram (lzo-rle) swap, loop, mglru, psi
+SLIM_ENABLE ?= \
+	TUN IP_ADVANCED_ROUTER IP_MULTIPLE_TABLES IPV6_MULTIPLE_TABLES \
+	NETFILTER NF_CONNTRACK NF_NAT NF_TABLES NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 \
+	NFT_CT NFT_NAT NFT_MASQ NFT_REJECT NFT_LIMIT NFT_LOG NF_CONNTRACK_MARK \
+	EXT4_FS BLK_DEV_LOOP LRU_GEN PSI ZRAM_BACKEND_LZO ZRAM_DEF_COMP_LZORLE
+# smaller log buffer (128 KB; the ramcon RAM log stays)
+SLIM_RAW ?= --set-val LOG_BUF_SHIFT 17
+SLIM_D := $(if $(filter 1,$(SLIM)),$(SLIM_DISABLE))
+SLIM_E := $(if $(filter 1,$(SLIM)),$(SLIM_ENABLE))
+SLIM_R := $(if $(filter 1,$(SLIM)),$(SLIM_RAW))
+
+# ---- KMS / DRM display. KMS=1 keeps DRM (the default config switches it off) and builds
+# the DRM/KMS driver instead of the E5 fbdev (both drive the same RFBI panel, so only one).
+# KMS_DRIVER = the Kconfig name(s) of his KMS driver, without CONFIG_ (find them with
+#   grep -rn -i -B1 -A6 'rapuyama\|e5' linux/drivers/gpu/drm/Kconfig linux/drivers/gpu/drm/*/Kconfig
+# ). It has no default because I don't know the name; the build warns if it is empty and
+# warns for every requested option that is not set after olddefconfig. A driver that needs
+# cma: make KMS=1 KMS_DRIVER=... KCFG_ENABLE_EXTRA="CMA DMA_CMA". Use the dtb that goes
+# with the driver: make KMS=1 DTS=$(BOOT)/<his kms dts>
+KMS ?= 0
+KMS_ENABLE ?= DRM RAPUYAMA_E5_DISPLAY DRM_KMS_HELPER DRM_FBDEV_EMULATION
+KMS_DRIVER ?= DRM
+KMS_DISABLE ?= FB_RAPUYAMA_E5
+ifeq ($(KMS),1)
+_KD := $(filter-out $(KMS_ENABLE),$(KCFG_DISABLE)) $(KMS_DISABLE)
+_KE := $(filter-out $(KMS_DISABLE),$(KCFG_ENABLE)) $(KMS_ENABLE) $(KMS_DRIVER)
+ifeq ($(strip $(KMS_DRIVER)),)
+$(warning KMS=1 but KMS_DRIVER is empty: DRM is on, but no KMS driver is selected)
+endif
+else
+_KD := $(KCFG_DISABLE)
+_KE := $(KCFG_ENABLE)
+endif
 # dir with ti-connectivity/wl1251-{fw,nvs}.bin, built into the Image when both
 # exist (not in the repo). Without: the kernel boots, wlan is bound later by
 # init.sh with the files the loader copied out of the phone's rom
@@ -82,9 +138,9 @@ KCFG_FW = --set-str EXTRA_FIRMWARE "$(WLAN_FW_FILES)" --set-str EXTRA_FIRMWARE_D
 endif
 
 KCFG_ARGS = --keep-case \
-	$(addprefix -d ,$(KCFG_DISABLE) $(KCFG_DISABLE_EXTRA)) \
-	$(addprefix -e ,$(KCFG_ENABLE) $(KCFG_ENABLE_EXTRA)) \
-	$(KCFG_FW) --set-str INITRAMFS_SOURCE "$(INITRAMFS_LIST)" $(KCFG_RAW)
+	$(addprefix -d ,$(_KD) $(SLIM_D) $(KCFG_DISABLE_EXTRA)) \
+	$(addprefix -e ,$(_KE) $(SLIM_E) $(KCFG_ENABLE_EXTRA)) \
+	$(KCFG_FW) $(SLIM_R) --set-str INITRAMFS_SOURCE "$(INITRAMFS_LIST)" $(KCFG_RAW)
 
 # ---------------------------------------------------------------- userspace
 BUSYBOX     ?= $(DL)/busybox-armv5l
@@ -227,6 +283,9 @@ $(OUT)/.config: $(KCONFIG_BASE) $(OUT)/.kcfg.args
 	cp $(KCONFIG_BASE) $@
 	$(KSRC)/scripts/config --file $@ $(KCFG_ARGS)
 	$(KMAKE) olddefconfig
+	@for o in $(_KE) $(SLIM_E) $(KCFG_ENABLE_EXTRA); do \
+		grep -q "^CONFIG_$$o=[ym]" $@ || echo "warning: CONFIG_$$o is not set after olddefconfig (unknown name or a missing dependency)"; \
+	done
 
 config:
 	@rm -f $(OUT)/.config
@@ -369,6 +428,7 @@ vars:
 	@echo "KEYD          = $(KEYD)   (HOST_CC=$(HOST_CC) KEYD_CC=$(KEYD_CC): $$(command -v $(KEYD_CC) || echo NOT FOUND))"
 	@echo "KEYD_LD       = $(KEYD_LD)   KEYD_BIN = $(KEYD_BIN)"
 	@echo "OFFLINE       = $(OFFLINE)"
+	@echo "SLIM          = $(SLIM)   KMS = $(KMS)   KMS_DRIVER = $(KMS_DRIVER)"
 
 help:
 	@echo 'targets: all kernel dtb rootfs keyd initramfs-list busybox config menuconfig'
@@ -376,9 +436,11 @@ help:
 	@echo 'toolchain : CROSS_COMPILE DTC PYTHON HOST_CC KEYD_CC APK'
 	@echo 'paths     : KSRC KOUT DTS KCONFIG_BASE WORK DL ROOTFS BUSYBOX'
 	@echo 'kernel    : KCFG_ENABLE_EXTRA KCFG_DISABLE_EXTRA KCFG_RAW E5_WLAN_FW'
+	@echo '            SLIM=1|0 (slim config, default 1)  KMS=1 KMS_DRIVER=<kconfig names> (DRM/KMS instead of fbdev)'
 	@echo 'userspace : ALPINE_PKGS ALPINE_REL ALPINE_MIRROR PRUNE PRUNE_ROOTS KEYD'
 	@echo 'apk       : APK APK_USERMODE=auto|yes|no APK_FLAGS APK_FLAGS_EXTRA OFFLINE=1'
 	@echo 'initramfs : INITRAMFS_FILES_EXTRA INITRAMFS_DIRS_EXTRA INITRAMFS_APPEND INIT_SH KMAP XKB'
 	@echo 'examples  : make CROSS_COMPILE=arm-linux-gnueabi- -j8'
 	@echo '            make ALPINE_PKGS="musl busybox nano" PRUNE=no rootfs'
+	@echo '            make KOUT=$(HERE)/build-e5-kms KMS=1 KMS_DRIVER=DRM_<his driver>'
 	@echo '            put permanent settings in $(HERE)/local.mk'
