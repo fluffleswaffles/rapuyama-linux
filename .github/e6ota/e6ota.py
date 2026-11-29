@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# e6ota server side. keygen, publish (by hand), github-sign (in github actions),
-# mirror (cron on the server: newest signed -e6 release from github -> www), verify, prune
+# e6ota server side. keygen, release (check a release's assets), publish (by hand), github-sign
+# (in github actions), mirror (cron on the server: newest signed -e6 release from github -> www), verify, prune
 import argparse
 import datetime
 import hashlib
@@ -8,10 +8,12 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import tempfile
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
@@ -21,6 +23,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 NAMES = ("Image", "e6.dtb")
 # format 2 (manifest.2) only, always the pair: e6bfix in C:\sys\bin
 BOOT = ("e6bfix.exe", "e6bfix.ldd")
+# e6boot (e6cfw-5) runs it as "headless hold", an older one would break the menu's linux
+HOLD = b"hold: holding"
+SIS_EXE = "\\sys\\bin\\e6bfix_0xe1000024.exe"
+SIS_LDD = "\\sys\\bin\\e6bfix.ldd"
 MAX_MANIFEST = 4096
 API = "https://api.github.com"
 
@@ -31,6 +37,79 @@ def sha512_file(path):
 		for block in iter(lambda: f.read(1 << 20), b""):
 			h.update(block)
 	return h.hexdigest()
+
+
+def sis_fields(b, kind=None):
+	at = 0
+	while at + 8 <= len(b):
+		if kind is None:
+			k, n = struct.unpack_from("<II", b, at)
+			at += 8
+		else:
+			k, n = kind, struct.unpack_from("<I", b, at)[0]
+			at += 4
+		if n & 0x80000000:
+			n = (n & 0x7fffffff) | struct.unpack_from("<I", b, at)[0] << 31
+			at += 4
+		yield k, b[at:at + n]
+		at += (n + 3) & ~3
+
+
+def sis_field(b, kind):
+	for k, d in sis_fields(b):
+		if k == kind:
+			return d
+	raise ValueError("no field %d" % kind)
+
+
+def sis_array(b):
+	return [d for _, d in sis_fields(b[4:], struct.unpack_from("<I", b)[0])]
+
+
+def sis_data(b):
+	algo, size = struct.unpack_from("<IQ", b)
+	data = zlib.decompress(b[12:]) if algo == 1 else b[12:]
+	if algo not in (0, 1) or len(data) != size:
+		raise ValueError("bad compressed field")
+	return data
+
+
+def sis_files(path):
+	b = Path(path).read_bytes()
+	try:
+		if struct.unpack_from("<I", b)[0] != 0x10201a7a:
+			raise ValueError("not a sis")
+		contents = sis_field(b[16:], 12)
+		ctl = sis_field(sis_data(sis_field(contents, 3)), 13)
+		unit = sis_array(sis_field(sis_field(contents, 30), 2))[0]
+		blobs = [sis_data(sis_field(d, 3)) for d in sis_array(sis_field(unit, 2))]
+		files = {}
+		for desc in sis_array(sis_field(sis_field(ctl, 28), 2)):
+			target = next(sis_fields(desc))[1].decode("utf-16-le")
+			files[target[2:].lower()] = blobs[struct.unpack("<I", desc[-4:])[0]]
+		return files
+	except (ValueError, IndexError, StopIteration, struct.error, zlib.error) as e:
+		raise SystemExit("%s: %s" % (path, e))
+
+
+def bfix_problem(exe):
+	if HOLD not in exe:
+		return "e6bfix without hold mode (older than e6cfw-5's), it would break the boot menu"
+	return None
+
+
+def bfix_from_sis(path, dest):
+	files = sis_files(path)
+	if SIS_EXE not in files or SIS_LDD not in files:
+		raise SystemExit("%s has no e6bfix exe + ldd" % path)
+	why = bfix_problem(files[SIS_EXE])
+	if why:
+		print("%s: %s, leaving e6bfix out" % (path, why))
+		return []
+	dest = Path(dest)
+	(dest / BOOT[0]).write_bytes(files[SIS_EXE])
+	(dest / BOOT[1]).write_bytes(files[SIS_LDD])
+	return [dest / n for n in BOOT]
 
 
 def c_key(pub):
@@ -162,7 +241,13 @@ def publish(a):
 	key = key_from(Path(a.key).read_text())
 	srcs = {"Image": Path(a.image), "e6.dtb": Path(a.dtb)}
 	if a.bfix:
+		why = bfix_problem(Path(a.bfix[0]).read_bytes())
+		if why:
+			raise SystemExit("%s: %s" % (a.bfix[0], why))
 		srcs.update(zip(BOOT, map(Path, a.bfix)))
+	t = tempfile.TemporaryDirectory()
+	if a.sis and not a.bfix:
+		srcs.update(zip(BOOT, bfix_from_sis(a.sis, t.name)))
 	today = int(datetime.date.today().strftime("%Y%m%d")) * 100
 	serial = a.serial or max(today, current(www) + 1)
 	if serial <= current(www):
@@ -170,7 +255,46 @@ def publish(a):
 	files = [(n, srcs[n].stat().st_size, sha512_file(srcs[n]), "%d/%s" % (serial, n)) for n in srcs]
 	cfw = (a.cfw, a.cfw_url) if a.cfw else None
 	install(www, serial, manifests(serial, a.version, files, key, a.source, cfw), srcs)
-	print("published %d (%s)" % (serial, a.version))
+	t.cleanup()
+	print("published %d (%s)%s" % (serial, a.version, ", with e6bfix" if BOOT[0] in srcs else ""))
+
+
+def kind(path):
+	b = Path(path).read_bytes()
+	if b[:4] == b"\xd0\x0d\xfe\xed":
+		return "e6.dtb"
+	if b[:4] == b"\x7a\x1a\x20\x10":
+		return "e6bfix.sis"
+	if len(b) > 0x28 and struct.unpack_from("<I", b, 0x24)[0] == 0x016f2818:
+		raise SystemExit("%s is a zImage, e6bfix boots the uncompressed Image" % path)
+	if b"Linux version " in b:
+		return "Image"
+	return None
+
+
+def release(a):
+	got = {}
+	for f in a.files:
+		n = kind(f)
+		if not n:
+			raise SystemExit("%s: not a kernel Image, dtb or sis" % f)
+		if n in got:
+			raise SystemExit("two %s: %s and %s" % (n, got[n], f))
+		got[n] = f
+	for n in ("Image", "e6.dtb", "e6bfix.sis"):
+		if n not in got:
+			raise SystemExit("no %s given" % n)
+	out = Path(a.out)
+	out.mkdir(parents=True, exist_ok=True)
+	with tempfile.TemporaryDirectory() as t:
+		boot = bfix_from_sis(got["e6bfix.sis"], t)
+	for n, f in got.items():
+		shutil.copyfile(f, out / n)
+		print("%-10s %9d  %s" % (n, (out / n).stat().st_size, f))
+	print()
+	print("make a release with a tag ending in -e6 and attach the three files in %s." % out)
+	print("the workflow signs it for e6ota: Image, e6.dtb%s." % (" and e6bfix (from the sis)" if boot else
+		", no e6bfix (see above)"))
 
 
 def get(url, token=None, accept=None):
@@ -215,7 +339,17 @@ def github_sign(a):
 			if n not in assets:
 				raise SystemExit("%s has no %s" % (a.tag, n))
 			fetch_asset(assets[n], Path(t) / n, token)
-			files.append((n, assets[n]["size"], sha512_file(Path(t) / n), "%d/%s" % (serial, n)))
+		if boot:
+			why = bfix_problem((Path(t) / BOOT[0]).read_bytes())
+			if why:
+				raise SystemExit("%s: %s" % (BOOT[0], why))
+		elif "e6bfix.sis" in assets:
+			fetch_asset(assets["e6bfix.sis"], Path(t) / "e6bfix.sis", token)
+			for f in bfix_from_sis(Path(t) / "e6bfix.sis", t):
+				shutil.copyfile(f, f.name)
+				boot.append(f.name)
+		for n in NAMES + tuple(boot):
+			files.append((n, (Path(t) / n).stat().st_size, sha512_file(Path(t) / n), "%d/%s" % (serial, n)))
 	cfw = None
 	if a.cfw_repo:
 		try:
@@ -314,11 +448,14 @@ def main():
 	ap = argparse.ArgumentParser()
 	sub = ap.add_subparsers(dest="cmd", required=True)
 	p = sub.add_parser("keygen"); p.add_argument("keydir"); p.set_defaults(fn=keygen)
+	p = sub.add_parser("release", help="check Image, e6.dtb and e6bfix.sis and put them in OUT for a github release")
+	p.add_argument("out"); p.add_argument("files", nargs="+"); p.set_defaults(fn=release)
 	p = sub.add_parser("publish")
 	p.add_argument("--key", required=True); p.add_argument("--version", required=True)
 	p.add_argument("--serial", type=int); p.add_argument("--source")
 	p.add_argument("--cfw", type=int); p.add_argument("--cfw-url")
 	p.add_argument("--bfix", nargs=2, metavar=("EXE", "LDD"), help="e6bfix_0xe1000024.exe and e6bfix.ldd")
+	p.add_argument("--sis", help="or take them out of e6bfix.sis")
 	p.add_argument("www"); p.add_argument("image"); p.add_argument("dtb")
 	p.set_defaults(fn=publish)
 	p = sub.add_parser("github-sign")

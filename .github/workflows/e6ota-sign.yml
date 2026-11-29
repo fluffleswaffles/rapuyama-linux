@@ -1,6 +1,7 @@
 # goes to rapuyama-linux as .github/workflows/e6ota-sign.yml, with ota/server/e6ota.py as .github/e6ota/e6ota.py
 # signs every -e6 release for e6ota: e6ota-manifest (Image + e6.dtb) and e6ota-manifest.2, which
-# also has e6bfix when the release carries the assets e6bfix.exe and e6bfix.ldd (both or neither)
+# also has e6bfix when the release carries the assets e6bfix.exe and e6bfix.ldd (both or neither), or
+# e6bfix.sis with a loader that has hold mode: then the pair is taken out of it and uploaded too
 name: e6ota sign
 on:
   release:
@@ -26,4 +27,4 @@ jobs:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           python3 .github/e6ota/e6ota.py github-sign --repo "$GITHUB_REPOSITORY" --tag "$TAG" --cfw-repo fluffleswaffles/e6cfw
-          gh release upload "$TAG" e6ota-manifest e6ota-manifest.2 --clobber
+          gh release upload "$TAG" e6ota-manifest e6ota-manifest.2 $(ls e6bfix.exe e6bfix.ldd 2>/dev/null) --clobber
