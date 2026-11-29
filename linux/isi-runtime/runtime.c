@@ -742,7 +742,9 @@ static int live(int backend,int probe_dev,int probe_res){
 	}
 	for(unsigned round=0;probe_dev<0 || round<100;round++){
 		struct pollfd wait[3]={{.fd=mdi,.events=POLLIN|POLLPRI},{.fd=backend,.events=POLLIN},{.fd=isi_sim_fd(),.events=POLLIN}};
-		if(poll(wait,isi_sim_embedded() ? 3 : backend>=0 ? 2 : 1,isi_sim_embedded() ? isi_sim_timeout() : 100)<0 && errno!=EINTR){return 1;}
+		unsigned int timeout=isi_sim_embedded() ? isi_sim_timeout() : 100;
+		if(os_timer_live && isi_os_timer_wait()<timeout){timeout=isi_os_timer_wait();}
+		if(poll(wait,isi_sim_embedded() ? 3 : backend>=0 ? 2 : 1,(int)timeout)<0 && errno!=EINTR){return 1;}
 		alarm(2);
 		isi_kasumi_watch_rearm();
 		if(isi_sim_embedded() || os_timer_live || sbif_attached){firmware_services();}

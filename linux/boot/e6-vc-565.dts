@@ -21,6 +21,17 @@
 		};
 	};
 
+	/* LM3555 TORCH input, vcdriver's torch enable pin (egpio 93, RUN is 92). the VC
+	 * leaves the chip in external torch mode: +75 mA on battery (29.11.2026) */
+	leds {
+		compatible = "gpio-leds";
+		torch {
+			label = "e6:white:torch";
+			gpios = <&gpio 93 0>;
+			default-state = "off";
+		};
+	};
+
 	chosen {
 		bootargs = "earlycon=ramcon,0x1f000000 keep_bootcon console=tty0 panic=10 nohlt clk_ignore_unused pd_ignore_unused cma=0 e6.usbsh videocore.dma=1 videocore.rgb565=1 e6.swd=1 e6.root=/dev/mmcblk0p2 e6.lowmem=1";
 	};

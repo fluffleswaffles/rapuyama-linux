@@ -296,8 +296,9 @@
 			#size-cells = <0>;
 
 			/* keypad chip: id reg 0x80 = 3 -> toshiba tc3589x (keypad_exp.dll
-			 * Small25Pin class). driven by our polled rapuyama-keypad, the
+			 * Small25Pin class). driven by our rapuyama-keypad, the
 			 * mainline tc3589x drivers reset it into a NACKing state.
+			 * irq gpio 42: one falling edge per press and release.
 			 * fifo code = row << 4 | col, mapped live with keyscan.
 			 * MATRIX_KEY(row, col, code) = row << 24 | col << 16 | code,
 			 * no cpp here so raw numbers. zh/eh keys = ; and ' like the
@@ -306,6 +307,8 @@
 			keypad@44 {
 				compatible = "nokia,rapuyama-keypad";
 				reg = <0x44>;
+				interrupt-parent = <&gpio>;
+				interrupts = <42 2>;	/* IRQ_TYPE_EDGE_FALLING */
 				keypad,num-rows = <8>;
 				keypad,num-columns = <7>;
 				linux,keymap = <
@@ -362,10 +365,12 @@
 				>;
 			};
 
-			/* atmel maXTouch, polled: irq gpio 123 polarity is unknown */
+			/* atmel maXTouch, CHG = egpio 123 = pin 105, active low */
 			touchscreen@4a {
 				compatible = "nokia,rapuyama-mxt";
 				reg = <0x4a>;
+				interrupt-parent = <&gpio>;
+				interrupts = <105 2>;	/* IRQ_TYPE_EDGE_FALLING */
 			};
 
 			/* sensors, all on this bus (schematic net I2C2 is this

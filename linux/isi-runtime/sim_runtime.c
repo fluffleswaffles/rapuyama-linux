@@ -126,7 +126,9 @@ static void transaction_complete(uint32_t transaction,uint32_t event,uint32_t un
 
 int isi_sim_embedded(void){return embedded_mode;}
 int isi_sim_fd(void){return device>=0 ? device : -1;}
-unsigned int isi_sim_timeout(void){unsigned int wait=timer_wait();return wait<2 ? wait : 2;}
+static uint32_t embedded_context;
+static unsigned int idle_ms=2;
+static uint64_t active_until;
 int isi_sim_open(const char *path,int embedded){
 	embedded_mode=embedded;
 	if(!path){
@@ -334,15 +336,24 @@ static int rx_batch_ready(uint32_t context){
 	if(producer>=depth || consumer>=depth){return 0;}
 	return ((producer-consumer)&(depth-1))>=batch;
 }
-static uint32_t embedded_context;
+/* rx is polled: 2 ms for 500 ms after the firmware touched the card or an irq came, else ISI_IDLE_MS */
+unsigned int isi_sim_timeout(void){
+	static uint32_t seen;
+	uint64_t now=now_us();
+	if(access_count!=seen){seen=access_count;active_until=now+500000;}
+	unsigned int wait=timer_wait(),cap=now<active_until ? 2 : idle_ms;
+	return wait<cap ? wait : cap;
+}
 void isi_sim_attach(void){
+	const char *idle=getenv("ISI_IDLE_MS");
+	if(idle && atoi(idle)>=2 && atoi(idle)<=100){idle_ms=atoi(idle);}
 	uint32_t pointer=word(0xc628a754);
 	if(!private_ram(pointer,4) || !private_ram(embedded_context=word(pointer),0x114)){fatal("embedded SIM context");}
 	const uint32_t initial_handlers[]={0xc628a548,0xc628a544,0xc628a534,0xc628a538,0xc628a540,0xc628a53c};
 	for(unsigned int i=0;i<6;i++){irq_register(0xb1+i,word(initial_handlers[i]));}
 
 	if(device>=0 && word(embedded_context+0x30)==0){pmic_write(2,1,15,0x1000);}
-	fprintf(stderr,"SIM backend attached: context=%08x state=%u ready=%u\n",embedded_context,word(embedded_context+0x30),word(embedded_context+0x78));
+	fprintf(stderr,"SIM backend attached: context=%08x state=%u ready=%u idle=%u ms\n",embedded_context,word(embedded_context+0x30),word(embedded_context+0x78),idle_ms);
 }
 
 void isi_sim_service(void){
@@ -356,6 +367,7 @@ void isi_sim_service(void){
 		if(count>=0 && count!=4){fatal("embedded IRQ size");}
 		if(word(embedded_context+0x30)==1 && rx_batch_ready(embedded_context)){pending|=1U<<3;}
 	}else{pending=peer.pending;peer.pending=0;}
+	if(pending){active_until=now_us()+500000;}
 	for(unsigned int i=0;i<6;i++){
 		if((pending&enabled&(1U<<i)) && handlers[i]){
 			((void (*)(void))(uintptr_t)handlers[i])();

@@ -209,6 +209,15 @@ void isi_os_timer_attach(void){
 	printf("os timers attached: copied=%u linux energy=%u watchdogs=%u\n",copied,energy,watchdogs);
 }
 
+unsigned int isi_os_timer_wait(void){
+	if(!live_clock){return 100;}
+	sync_clock();uint64_t earliest=UINT64_MAX;
+	for(unsigned i=0;i<279;i++){if(timers[i].active && timers[i].deadline<earliest){earliest=timers[i].deadline;}}
+	if(earliest<=now){return 0;}
+	uint64_t ms=(earliest-now+999)/1000;
+	return ms<100 ? (unsigned int)ms : 100;
+}
+
 unsigned int isi_os_timer_service(void){
 	if(!live_clock){return 0;}
 
