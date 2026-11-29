@@ -10,6 +10,7 @@ import re
 import shutil
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -18,6 +19,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 NAMES = ("Image", "e6.dtb")
+# format 2 (manifest.2) only, always the pair: e6bfix in C:\sys\bin
+BOOT = ("e6bfix.exe", "e6bfix.ldd")
 MAX_MANIFEST = 4096
 API = "https://api.github.com"
 
@@ -58,10 +61,10 @@ def load_pub(path):
 	return Ed25519PublicKey.from_public_bytes(bytes.fromhex(Path(path).read_text().strip()))
 
 
-def manifest_text(serial, version, files, key, source=None, cfw=None):
+def manifest_text(serial, version, files, key, source=None, cfw=None, fmt=1):
 	if not re.fullmatch(r"[ -~]{1,63}", version):
 		raise SystemExit("version: 1..63 printable ascii characters")
-	lines = ["e6ota 1", "serial %d" % serial, "version %s" % version]
+	lines = ["e6ota %d" % fmt, "serial %d" % serial, "version %s" % version]
 	lines += ["file %s %d %s %s" % f for f in files]
 	if source:
 		lines.append("source %s" % source)
@@ -87,9 +90,10 @@ def parse(text, pub):
 	except InvalidSignature:
 		raise SystemExit("the manifest's signature doesn't verify")
 	lines = body.decode("ascii").split("\n")[:-1]
-	if lines[0] != "e6ota 1":
+	if lines[0] not in ("e6ota 1", "e6ota 2"):
 		raise ValueError("format")
-	m = {"files": []}
+	m = {"files": [], "format": int(lines[0][6:])}
+	names = NAMES + (BOOT if m["format"] == 2 else ())
 	for l in lines[1:]:
 		k, _, rest = l.partition(" ")
 		if k in m:
@@ -103,12 +107,21 @@ def parse(text, pub):
 			m["cfw"] = (int(n), url)
 		elif k == "file":
 			name, size, sha, path = rest.split(" ")
-			if name not in NAMES or any(f["name"] == name for f in m["files"]):
+			if name not in names or any(f["name"] == name for f in m["files"]):
 				raise ValueError("name %s" % name)
 			m["files"].append({"name": name, "size": int(size), "sha512": sha, "path": path})
 		else:
 			raise ValueError("line %r" % l)
+	if sum(f["name"] in BOOT for f in m["files"]) == 1:
+		raise ValueError("e6bfix.exe and e6bfix.ldd come together")
 	return m
+
+
+# manifest for the clients before e6cfw-5, manifest.2 (adds the boot files) for the others
+def manifests(serial, version, files, key, source=None, cfw=None):
+	old = [f for f in files if f[0] in NAMES]
+	return {"manifest": manifest_text(serial, version, old, key, source, cfw),
+		"manifest.2": manifest_text(serial, version, files, key, source, cfw, 2)}
 
 
 def current(www):
@@ -119,7 +132,7 @@ def current(www):
 	return int(m.group(1)) if m else 0
 
 
-def install(www, serial, text, files):
+def install(www, serial, texts, files):
 	www = Path(www)
 	tmp = www / (".%d.tmp" % serial)
 	shutil.rmtree(tmp, ignore_errors=True)
@@ -130,11 +143,17 @@ def install(www, serial, text, files):
 	if (www / str(serial)).exists():
 		shutil.rmtree(www / str(serial))
 	os.rename(tmp, www / str(serial))
-	fd, t = tempfile.mkstemp(dir=www, prefix=".manifest")
-	with os.fdopen(fd, "wb") as f:
-		f.write(text)
-	os.chmod(t, 0o644)
-	os.replace(t, www / "manifest")
+	# a stale manifest.2 would hide a newer manifest from the new clients
+	if "manifest.2" not in texts and (www / "manifest.2").exists():
+		os.unlink(www / "manifest.2")
+	for name in ("manifest.2", "manifest"):
+		if name not in texts:
+			continue
+		fd, t = tempfile.mkstemp(dir=www, prefix=".manifest")
+		with os.fdopen(fd, "wb") as f:
+			f.write(texts[name])
+		os.chmod(t, 0o644)
+		os.replace(t, www / name)
 
 
 def publish(a):
@@ -142,13 +161,15 @@ def publish(a):
 	www.mkdir(parents=True, exist_ok=True)
 	key = key_from(Path(a.key).read_text())
 	srcs = {"Image": Path(a.image), "e6.dtb": Path(a.dtb)}
+	if a.bfix:
+		srcs.update(zip(BOOT, map(Path, a.bfix)))
 	today = int(datetime.date.today().strftime("%Y%m%d")) * 100
 	serial = a.serial or max(today, current(www) + 1)
 	if serial <= current(www):
 		raise SystemExit("serial %d isn't newer than the published %d" % (serial, current(www)))
-	files = [(n, srcs[n].stat().st_size, sha512_file(srcs[n]), "%d/%s" % (serial, n)) for n in NAMES]
+	files = [(n, srcs[n].stat().st_size, sha512_file(srcs[n]), "%d/%s" % (serial, n)) for n in srcs]
 	cfw = (a.cfw, a.cfw_url) if a.cfw else None
-	install(www, serial, manifest_text(serial, a.version, files, key, a.source, cfw), srcs)
+	install(www, serial, manifests(serial, a.version, files, key, a.source, cfw), srcs)
 	print("published %d (%s)" % (serial, a.version))
 
 
@@ -186,8 +207,11 @@ def github_sign(a):
 	assets = {x["name"]: x for x in rel["assets"]}
 	serial = int(re.sub(r"\D", "", rel["published_at"]))
 	files = []
+	boot = [n for n in BOOT if n in assets]
+	if len(boot) == 1:
+		raise SystemExit("%s has only %s of the e6bfix pair" % (a.tag, boot[0]))
 	with tempfile.TemporaryDirectory() as t:
-		for n in NAMES:
+		for n in NAMES + tuple(boot):
 			if n not in assets:
 				raise SystemExit("%s has no %s" % (a.tag, n))
 			fetch_asset(assets[n], Path(t) / n, token)
@@ -200,9 +224,10 @@ def github_sign(a):
 			cfw = (int(n.group(1)), c["html_url"]) if n else None
 		except Exception as e:
 			print("no cfw release: %s" % e)
-	text = manifest_text(serial, rel["tag_name"][:63], files, key, rel["html_url"], cfw)
-	Path(a.out).write_bytes(text)
-	print(text.decode())
+	texts = manifests(serial, rel["tag_name"][:63], files, key, rel["html_url"], cfw)
+	Path(a.out).write_bytes(texts["manifest"])
+	Path(a.out + ".2").write_bytes(texts["manifest.2"])
+	print(texts["manifest.2"].decode())
 
 
 def mirror(a):
@@ -219,9 +244,18 @@ def mirror(a):
 	rel = max(rels, key=lambda r: r["published_at"])
 	assets = {x["name"]: x for x in rel["assets"]}
 	with tempfile.TemporaryDirectory() as t:
-		fetch_asset(assets["e6ota-manifest"], Path(t) / "manifest", token)
-		text = (Path(t) / "manifest").read_bytes()
-		m = parse(text, pub)
+		texts = {}
+		for asset, name in (("e6ota-manifest", "manifest"), ("e6ota-manifest.2", "manifest.2")):
+			if asset in assets:
+				fetch_asset(assets[asset], Path(t) / name, token)
+				texts[name] = (Path(t) / name).read_bytes()
+		m = parse(texts["manifest"], pub)
+		if "manifest.2" in texts:
+			m2 = parse(texts["manifest.2"], pub)
+			if m2["format"] != 2 or m2["serial"] != m["serial"] or \
+					[f for f in m2["files"] if f["name"] in NAMES] != m["files"]:
+				raise SystemExit("manifest.2 doesn't go with manifest")
+			m = m2
 		if m["serial"] <= current(www):
 			print("up to date: %s (%d)" % (rel["tag_name"], current(www)))
 			return
@@ -234,7 +268,7 @@ def mirror(a):
 			if f["path"] != "%d/%s" % (m["serial"], f["name"]):
 				raise SystemExit("unexpected path %s" % f["path"])
 			files[f["name"]] = p
-		install(www, m["serial"], text, files)
+		install(www, m["serial"], texts, files)
 	print("mirrored %s (%d)" % (rel["tag_name"], m["serial"]))
 	prune(argparse.Namespace(www=www, keep=a.keep))
 
@@ -247,12 +281,22 @@ def fetch(src, rel):
 
 
 def verify(a):
-	m = parse(fetch(a.src, "manifest"), load_pub(a.pub))
+	pub = load_pub(a.pub)
+	m = parse(fetch(a.src, "manifest"), pub)
 	print("serial %d, %s%s" % (m["serial"], m["version"], ", from " + m["source"] if "source" in m else ""))
+	try:
+		m2 = parse(fetch(a.src, "manifest.2"), pub)
+	except (FileNotFoundError, urllib.error.HTTPError):
+		m2 = None
+		print("  no manifest.2: the e6cfw-5+ clients use manifest")
+	if m2:
+		if m2["serial"] != m["serial"] or [f for f in m2["files"] if f["name"] in NAMES] != m["files"]:
+			raise SystemExit("manifest.2 doesn't go with manifest")
+		m = m2
 	for f in m["files"]:
 		data = fetch(a.src, f["path"])
 		ok = len(data) == f["size"] and hashlib.sha512(data).hexdigest() == f["sha512"]
-		print("  %-7s %9d %s" % (f["name"], f["size"], "ok" if ok else "MISMATCH"))
+		print("  %-10s %9d %s" % (f["name"], f["size"], "ok" if ok else "MISMATCH"))
 		if not ok:
 			raise SystemExit(1)
 
@@ -274,6 +318,7 @@ def main():
 	p.add_argument("--key", required=True); p.add_argument("--version", required=True)
 	p.add_argument("--serial", type=int); p.add_argument("--source")
 	p.add_argument("--cfw", type=int); p.add_argument("--cfw-url")
+	p.add_argument("--bfix", nargs=2, metavar=("EXE", "LDD"), help="e6bfix_0xe1000024.exe and e6bfix.ldd")
 	p.add_argument("www"); p.add_argument("image"); p.add_argument("dtb")
 	p.set_defaults(fn=publish)
 	p = sub.add_parser("github-sign")
