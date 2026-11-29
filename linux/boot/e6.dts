@@ -263,6 +263,11 @@
 			};
 		};
 
+		/* power key, gazoo dev 1 reg 0x16 bit 0 (rapuyama-pwrkey.c) */
+		power-key {
+			compatible = "nokia,rapuyama-pwrkey";
+		};
+
 		/* modem (CMT) link. drives the EM "awake" keepalive that stops the
 		 * random 50-210 s warm reset (rapuyama_modem.c). regs, in order:
 		 *   0 modem control region (swirq 0x280/4/8 + per-channel resets)
@@ -361,6 +366,43 @@
 			touchscreen@4a {
 				compatible = "nokia,rapuyama-mxt";
 				reg = <0x4a>;
+			};
+
+			/* sensors, all on this bus (schematic net I2C2 is this
+			 * controller too), WHO_AM_I read live 29.11.2026. power
+			 * (VAUX1/VAUX2/VIO) is left on by Symbian, no regulators.
+			 * accel + magnetometer polled, their irqs (ACCINT1 =
+			 * gpio 12, MM_DRDY/MM_INT = gpio 40/41) are not needed */
+			accelerometer@1d {
+				compatible = "st,lis302dl";	/* 0x0f = 0x3b */
+				reg = <0x1d>;
+				/* measured: flat = chip +z, upright = chip +x,
+				 * left edge down = chip -y */
+				mount-matrix = "0", "-1", "0",
+					       "1", "0", "0",
+					       "0", "0", "1";
+			};
+
+			/* magnetometerpdd.pdd's fallback chip: 0x0f = 0x47, not
+			 * the ak8974 (0x48) the schematic shows. ak8974.c tells
+			 * them apart by that id */
+			magnetometer@f {
+				compatible = "asahi-kasei,ak8974";
+				reg = <0x0f>;
+				/* x and z inverted like the pdd does (FUN_80223900),
+				 * the best fit of a tilt session against the accel */
+				mount-matrix = "-1", "0", "0",
+					       "0", "1", "0",
+					       "0", "0", "-1";
+			};
+
+			/* dipropdd.pdd: proximity + ambient light, part 0x94,
+			 * osram. PROX_INT = gpio 3, active low */
+			light-sensor@38 {
+				compatible = "osram,sfh7770";
+				reg = <0x38>;
+				interrupt-parent = <&gpio>;
+				interrupts = <3 2>;	/* IRQ_TYPE_EDGE_FALLING */
 			};
 		};
 
