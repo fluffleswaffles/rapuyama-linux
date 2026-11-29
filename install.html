@@ -6,6 +6,8 @@
     <title>rapuyama-linux</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+    <link rel="stylesheet" href="assets/flash.css">
+    <script type="importmap">{"imports":{"@noble/hashes/sha2.js":"https://cdn.jsdelivr.net/npm/@noble/hashes@2.4.0/sha2.js"}}</script>
   </head>
   <body>
     <div class="container">
@@ -15,14 +17,190 @@
             <span class="fs-4">rapuyama-linux</span>
         </a>
         <ul class="nav nav-pills">
-            <li class="nav-item"><a href="index.html" class="nav-link" aria-current="page">Home</a></li>
-            <li class="nav-item"><a href="install.html" class="nav-link active">Install</a></li>
+            <li class="nav-item"><a href="index.html" class="nav-link">Home</a></li>
+            <li class="nav-item"><a href="install.html" class="nav-link active" aria-current="page">Install</a></li>
             <li class="nav-item"><a href="faq.html" class="nav-link">FAQs</a></li>
             <li class="nav-item"><a href="https://github.com/fluffleswaffles/rapuyama-linux" class="nav-link"><i class="bi bi-github"></i> Sources</a></li>
         </ul>
         </header>
     </div>
-    <h1>Place yamaflash here</h1>
+
+    <main class="container pb-5">
+        <h1 class="h2 mb-3">Install</h1>
+        <p class="mb-4">Powered by <a href="https://github.com/fluffleswaffles/yamaflash"><i class="bi bi-github"></i> Yamaflash</a>, made possible by <a href="https://github.com/privettoli"><i class="bi bi-github"></i> privettoli</a></p>
+
+        <div id="no-usb" class="alert alert-warning" hidden>
+            Your browser doesn't support WebUSB. Open this page in Chrome or Edge on a computer.
+        </div>
+
+        <section id="devices" class="pb-4">
+            <h2 class="h4 mb-3">Select your device</h2>
+            <div class="row g-4">
+                <div class="col-md-4">
+                    <article class="card h-100 device" data-device="e6">
+                        <div class="bg-light d-flex align-items-center justify-content-center" style="height: 240px;">
+                            <img src="assets/e6.png" alt="" width="98" height="187">
+                        </div>
+                        <div class="card-body d-flex flex-column">
+                            <div class="d-flex align-items-center gap-2 mb-3">
+                                <h3 class="card-title h5 mb-0">Nokia E6</h3>
+                                <span class="badge rounded-pill text-bg-success">Available</span>
+                            </div>
+                            <button class="btn btn-outline-primary mt-auto" data-pick="e6">Select</button>
+                        </div>
+                    </article>
+                </div>
+                <div class="col-md-4">
+                    <article class="card h-100 device" data-device="e5">
+                        <div class="bg-light d-flex align-items-center justify-content-center" style="height: 240px;">
+                            <img src="assets/e5.png" alt="" width="98" height="187" class="off">
+                        </div>
+                        <div class="card-body d-flex flex-column">
+                            <div class="d-flex align-items-center gap-2 mb-3">
+                                <h3 class="card-title h5 mb-0">Nokia E5</h3>
+                                <span class="badge rounded-pill text-bg-secondary">Not yet</span>
+                            </div>
+                            <button class="btn btn-outline-secondary mt-auto" disabled>Not available yet</button>
+                        </div>
+                    </article>
+                </div>
+                <div class="col-md-4">
+                    <article class="card h-100 device" data-device="e7">
+                        <div class="bg-light d-flex align-items-center justify-content-center" style="height: 240px;">
+                            <img src="assets/e7.png" alt="" width="98" height="187" class="off">
+                        </div>
+                        <div class="card-body d-flex flex-column">
+                            <div class="d-flex align-items-center gap-2 mb-3">
+                                <h3 class="card-title h5 mb-0">Nokia E7</h3>
+                                <span class="badge rounded-pill text-bg-secondary">Not yet</span>
+                            </div>
+                            <button class="btn btn-outline-secondary mt-auto" disabled>Not available yet</button>
+                        </div>
+                    </article>
+                </div>
+            </div>
+        </section>
+
+        <div id="flasher" hidden>
+            <div class="card mb-4">
+                <div class="card-header">1. Phone</div>
+                <div class="card-body">
+                    <p>Connect the E6 with a USB cable while it's on, and pick <em>PC Suite</em></p>
+                    <button class="btn btn-primary" id="phone-connect">Connect phone</button>
+                    <span class="ms-2" id="phone-state">not connected</span>
+                    <div class="form-check mt-3">
+                        <input class="form-check-input" type="checkbox" id="dead-mode">
+                        <label class="form-check-label" for="dead-mode">The phone doesn't start (dead mode)</label>
+                    </div>
+                    <p class="form-text mb-0" id="dead-info" hidden>Dead mode skips the phone's backup data. Only use it if the phone doesn't boot!</p>
+                    <p class="text-danger mt-2 mb-0" id="phone-error"></p>
+                </div>
+            </div>
+
+            <div class="card mb-4">
+                <div class="card-header">2. Firmware</div>
+                <div class="card-body">
+                    <p>Choose the folder with your RM-609 firmware</p>
+                    <input type="file" class="form-control" id="fw-files" webkitdirectory multiple>
+                    <p class="text-muted small mt-2 mb-0" id="fw-reading" hidden></p>
+                    <table class="table table-sm mt-3 mb-0" id="fw-summary" hidden>
+                        <tbody id="fw-rows"></tbody>
+                    </table>
+                    <p class="text-danger mt-2 mb-0" id="fw-error"></p>
+                </div>
+            </div>
+
+            <div class="card mb-4">
+                <div class="card-header">3. Options</div>
+                <div class="card-body">
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="opt-cfw">
+                        <label class="form-check-label" for="opt-cfw">Add e6cfw v<span id="cfw-version"></span></label>
+                        <div class="form-text" id="cfw-note"></div>
+                    </div>
+                    <div class="form-check mt-2">
+                        <input class="form-check-input" type="checkbox" id="opt-splash">
+                        <label class="form-check-label" for="opt-splash">Keep my boot animation</label>
+                    </div>
+                    <hr>
+                    <div class="form-check">
+                        <input class="form-check-input" type="radio" name="opt-mode" id="opt-update" checked>
+                        <label class="form-check-label" for="opt-update">Update: keep the apps and files on C:</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="radio" name="opt-mode" id="opt-clean">
+                        <label class="form-check-label" for="opt-clean">Clean install: erase C:</label>
+                    </div>
+                    <details class="mt-3">
+                        <summary class="text-muted small">Advanced</summary>
+                        <div class="form-check mt-2">
+                            <input class="form-check-input" type="checkbox" id="opt-core">
+                            <label class="form-check-label" for="opt-core">Core only</label>
+                        </div>
+                    </details>
+                </div>
+            </div>
+
+            <div class="card mb-4">
+                <div class="card-header">4. Flash</div>
+                <div class="card-body">
+                    <p class="mb-2">Before you start:</p>
+                    <ul>
+                        <li>charge the battery to at least half</li>
+                        <li>don't unplug the cable until the phone has restarted</li>
+                        <li>a backup of the phone is downloaded first: allow multiple downloads and keep the files</li>
+                    </ul>
+                    <div class="form-check mb-3">
+                        <input class="form-check-input" type="checkbox" id="confirm">
+                        <label class="form-check-label" for="confirm">I know flashing can go wrong and leave the phone unusable.</label>
+                    </div>
+                    <button class="btn btn-danger" id="flash" disabled>Flash phone</button>
+                    <button class="btn btn-outline-secondary" id="cancel" hidden>Cancel</button>
+                    <span class="text-muted small ms-2" id="flash-hint"></span>
+
+                    <div id="run" class="mt-4" hidden>
+                        <div class="progress" role="progressbar" aria-label="flash progress">
+                            <div class="progress-bar" id="bar" style="width: 0%"></div>
+                        </div>
+                        <p class="small mt-2 mb-0"><span id="status" role="status" aria-live="polite"></span> <span class="text-muted" id="percent"></span></p>
+                    </div>
+                    <div class="alert mt-3 mb-0" id="result" hidden></div>
+                    <details class="mt-3" id="log-box" hidden>
+                        <summary class="text-muted small">Log</summary>
+                        <button class="btn btn-sm btn-outline-secondary mt-2" id="log-copy">Copy</button>
+                        <pre class="log mt-2" id="log"></pre>
+                    </details>
+                </div>
+            </div>
+            <p class="small text-muted" id="loaders"></p>
+        </div>
+    </main>
+
+    <div class="modal fade" id="select-modal" data-bs-backdrop="static" tabindex="-1" aria-labelledby="select-title" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2 class="modal-title h5" id="select-title">Select the phone</h2>
+                </div>
+                <div class="modal-body">
+                    <p id="select-text"></p>
+                    <ol class="mb-0" id="select-steps" hidden>
+                        <li>Switch the phone off and unplug it</li>
+                        <li>Take the battery out</li>
+                        <li>Plug the cable back in</li>
+                        <li>Press Select phone, then put the battery back</li>
+                        <li>Pick the phone in the list within a few seconds</li>
+                    </ol>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-outline-secondary" id="select-cancel">Stop flashing</button>
+                    <button class="btn btn-primary" id="select-go">Select phone</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
+    <script type="module" src="assets/flash.js"></script>
   </body>
 </html>

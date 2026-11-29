@@ -1,0 +1,4 @@
+.device img.off{opacity: .45; filter: grayscale(1);}
+.device.picked{border-color: var(--bs-primary);}
+.log{max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+	font-size: .75rem; background: var(--bs-light); padding: .75rem;}

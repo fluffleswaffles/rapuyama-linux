@@ -1,0 +1,3 @@
+[submodule "yamaflash"]
+	path = yamaflash
+	url = https://github.com/fluffleswaffles/yamaflash.git
