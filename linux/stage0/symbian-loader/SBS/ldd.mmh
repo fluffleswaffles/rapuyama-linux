@@ -1,7 +1,7 @@
 
 #include "/root/symbian-sdks/PDK_2.0.3/epoc32/include/kernel/kern_ext.mmh"
 
-//APP_LAYER_SYSTEMINCLUDE
+APP_LAYER_SYSTEMINCLUDE
 
 SYSTEMINCLUDE	/root/symbian-sdks/PDK_2.0.3/epoc32/include/kernel
 SYSTEMINCLUDE	/root/symbian-sdks/PDK_2.0.3/epoc32/include/nkern

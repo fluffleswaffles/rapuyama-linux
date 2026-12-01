@@ -10,7 +10,7 @@
 &EN
 
 ; standard SIS file header
-#{"LinuxE5"},(0xe1000064),1,0,0
+#{"LinuxE5"},(0xEE538C37),1,0,0
 
 ;Localised Vendor name
 %{"rapuyama-linux"}

@@ -3,7 +3,7 @@
 #include <linuxe5_loc.rsg>
 
 UID2 KUidAppRegistrationResourceFile
-UID3 0xe1000064
+UID3 0xEE538C37
 
 RESOURCE APP_REGISTRATION_INFO
 {

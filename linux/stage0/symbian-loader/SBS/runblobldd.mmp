@@ -8,7 +8,8 @@ CAPABILITY ALL
 USERINCLUDE	.
 SOURCEPATH	..
 SOURCE		e5boot_ldd.cpp
-//MACRO		RB_NAME=e5linuxboot\"
+MACRO		RB_E5 RB_IMAGE_BOOT
+//MACRO		RB_NAME=e5linuxboot"
 //LIBRARY		ekern.lib
 // EOF
 
