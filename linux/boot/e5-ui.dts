@@ -62,7 +62,7 @@
 		 * E5 power.dll has the same sequence) instead of nohlt = the cpu
 		 * spinning at full speed. fallback if it hangs: nohlt
 		 * consoleblank: screen off (panel sleep) 60 s after the last key */
-		bootargs = "earlycon=ramcon,0x1f000000 keep_bootcon console=tty0 console=ttyNULL fbcon=font:VGA8x8 consoleblank=60 loglevel=3 panic=10 e6.idle=1 clk_ignore_unused pd_ignore_unused cma=0 e6.usbsh e6.nogui e6.swd=1 e6.lowmem=2 e6.root=/dev/mmcblk0p2 e6.gm=/sd/gmroot e6.rescuekey=56 g_cdc.host_addr=02:e5:00:00:00:01 g_cdc.dev_addr=02:e5:00:00:00:02";
+		bootargs = "earlycon=ramcon,0x1f000000 keep_bootcon console=tty0 console=ttyNULL fbcon=font:VGA8x8 consoleblank=60 loglevel=3 panic=10 e6.idle=1 clk_ignore_unused pd_ignore_unused cma=0 e6.usbsh e6.nogui e6.swd=1 e6.lowmem=2 e6.root=/dev/mmcblk0p2 e5.dir=e5linux e6.rescuekey=56 g_cdc.host_addr=02:e5:00:00:00:01 g_cdc.dev_addr=02:e5:00:00:00:02";
 	};
 
 	cpus {
@@ -236,12 +236,12 @@
 			 * sticky ctrl/alt) are in the console keymap /etc/e5.kmap from
 			 * tools/e5-kmap.py. bottom row L->R: fn-arrow r0c0 (RIGHTCTRL), shift
 			 * r0c1, sym r0c2 (RIGHTALT), space r0c3+r0c6, @/ r0c7 (GRAVE), ?! r4c0
-			 * (SLASH), ctrl r4c1 (dead on the test phone). nav: lsk r5c2 (ESC),
-			 * rsk r5c4 (LEFTMETA), menu r4c6 (LEFTALT), mail r5c5 (CAPSLOCK), call
+			 * (SLASH), ctrl r4c1 (dead on the test phone). nav: lsk r5c2 (LEFTMETA),
+			 * rsk r5c4 (ESC, like Symbian), menu r4c6 (LEFTALT), mail r5c5 (CAPSLOCK), call
 			 * r5c6 (TAB), d-pad u r5c3 d r4c5 l r4c2 r r4c4, centre r4c3 (ENTER).
 			 * end/power is not in the matrix. r0c4/r0c5 (symbian 0xa2/0xa3)
 			 * unmapped, key unknown */
-			linux,keymap = <0x03000010 0x03010011 0x03020012 0x03030013 0x03040014 0x03050015 0x03060016 0x03070017 0x07000018 0x07010019 0x0200001e 0x0201001f 0x02020020 0x02030021 0x02040022 0x02050023 0x02060024 0x02070025 0x06000026 0x0601000e 0x0100002c 0x0101002d 0x0102002e 0x0103002f 0x01040030 0x01050031 0x01060032 0x01070033 0x05000034 0x0501001c 0x00000061 0x0001002a 0x00020064 0x00030039 0x00060039 0x00070029 0x04000035 0x0401001d 0x05020001 0x0504007d 0x04060038 0x0505003a 0x0506000f 0x05030067 0x0405006c 0x04020069 0x0404006a 0x0403001c>;
+			linux,keymap = <0x03000010 0x03010011 0x03020012 0x03030013 0x03040014 0x03050015 0x03060016 0x03070017 0x07000018 0x07010019 0x0200001e 0x0201001f 0x02020020 0x02030021 0x02040022 0x02050023 0x02060024 0x02070025 0x06000026 0x0601000e 0x0100002c 0x0101002d 0x0102002e 0x0103002f 0x01040030 0x01050031 0x01060032 0x01070033 0x05000034 0x0501001c 0x00000061 0x0001002a 0x00020064 0x00030039 0x00060039 0x00070029 0x04000035 0x0401001d 0x0502007d 0x05040001 0x04060038 0x0505003a 0x0506000f 0x05030067 0x0405006c 0x04020069 0x0404006a 0x0403001c>;
 		};
 
 		/* clock gates, clk-rapuyama.c. probe turns on the critical resources

@@ -42,7 +42,7 @@ log() { echo "$dev: $*" > /dev/kmsg; }
 # the "alive" heartbeat is written by the kernel straight into ramcon now
 # (mach-rapuyama, every 10 s), so it no longer floods the console
 
-log "init.sh v9 (usb shell + weston, gmenu2x session or tty1 shell)${E6_ROOT:+, on the sd rootfs}"
+log "init.sh v9 (usb shell + weston, ui session or tty1 shell)${E6_ROOT:+, on the sd rootfs}"
 
 # keep the diagnostic command across switch_root without modifying the card
 if [ -r /etc/e6-check.sh ] && [ -z "$E6_ROOT" ]; then
@@ -307,7 +307,7 @@ fb_test() {
 	fi
 }
 
-# screen + keypad setup shared by the tty1 shell and the gmenu2x session
+# screen + keypad setup shared by the tty1 shell and the ui session
 screen_prep() {
 	n=0
 	while [ ! -c /dev/tty1 ] && [ "$n" -lt 10 ]; do
@@ -364,13 +364,21 @@ screen_shell() {
 	done
 }
 
-# GMenu2X as the phone's UI (cmdline e6.gm=<dir with gmenu2x, fixcon, gmsession ...>).
-# It owns tty1 alone: no shell competes for the console, which is what made
-# SIGHUP kill the menu and left the tty1 shell without a controlling tty.
-#   e6.rescuekey=<evdev code>  hold it 2 s: kill the menu + its apps, menu restarts
-# Poweroff in the menu (exit 0) or 5 quick crashes in a row fall back to the tty1 shell.
-gm_session() {
-	gmdir=$1
+# e5-launcher as the phone's UI (cmdline e5.dir=<folder on the card>, e.g. e5linux).
+# The folder is bind mounted on /sd, the whole card stays reachable on /card.
+# Its system/session/start-session.sh starts e5-taskd and the launcher.
+#   e6.rescuekey=<evdev code>  hold it 2 s: the task list (default 56)
+# Power > Exit in the menu or 5 quick crashes in a row fall back to the tty1 shell.
+mount_e5dir() {
+	# already bound (the session was started before)
+	[ -f /sd/system/session/start-session.sh ] && return 0
+	[ -d "/sd/$1" ] || mntsd > /dev/null 2>&1
+	[ -f "/sd/$1/system/session/start-session.sh" ] || return 1
+	mkdir -p /card
+	mount -o bind /sd /card && mount -o bind "/sd/$1" /sd
+}
+
+ui_session() {
 	# e5_wlan_files mounts the same card read-only in the background; a second mount of
 	# that device with the other ro/rw state fails ("Can't mount, would change RO state").
 	# wait for it to finish (it unmounts again) before mntsd
@@ -379,23 +387,17 @@ gm_session() {
 		n=$((n + 1))
 		sleep 1
 	done
-	[ -d "$gmdir" ] || mntsd > /dev/null 2>&1
-	if [ ! -x "$gmdir/gmenu2x" ]; then
-		log "gmenu2x: no $gmdir/gmenu2x, tty1 shell instead"
+	if ! mount_e5dir "$1"; then
+		log "ui: can't start from $1 on the card, tty1 shell instead"
 		screen_shell
 		return
 	fi
 	screen_prep
 	SCREEN_PREPPED=1
 	rk=$(sed -n 's/.*e6\.rescuekey=\([^ ]*\).*/\1/p' /proc/cmdline)
-	if [ -n "$rk" ] && command -v "$gmdir/escd" > /dev/null; then
-		FIXCON="$gmdir/fixcon" $gmdir/escd -k "$rk" &
-	else
-		log "gmenu2x: no e6.rescuekey / escd, running without the rescue key"
-	fi
-	log "gmenu2x session on tty1 ($gmdir)"
-	GM_DIR=$gmdir /bin/gmsession 2>&1 | to_kmsg gmsession
-	log "gmsession ended, shell on tty1"
+	log "ui session on tty1 ($1)"
+	MENU_KEY=${rk:-56} sh /sd/system/session/start-session.sh 2>&1 | to_kmsg session
+	log "ui session ended, shell on tty1"
 	screen_shell
 }
 
@@ -460,9 +462,9 @@ if grep -q e6.usbsh /proc/cmdline; then
 				sleep 1
 			done
 		fi
-		gmdir=$(sed -n 's/.*e6\.gm=\([^ ]*\).*/\1/p' /proc/cmdline)
-		if [ -n "$gmdir" ]; then
-			gm_session "$gmdir"
+		e5dir=$(sed -n 's/.*e5\.dir=\([^ ]*\).*/\1/p' /proc/cmdline)
+		if [ -n "$e5dir" ]; then
+			ui_session "$e5dir"
 		else
 			screen_shell
 		fi

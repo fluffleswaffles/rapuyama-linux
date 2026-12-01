@@ -36,7 +36,7 @@ TOOLS  ?= $(TOP)/tools
 WORK   ?= $(TOP)/work
 DL     ?= $(WORK)/dl
 DTS    ?= $(BOOT)/e5.dts
-GM_DTS ?= $(BOOT)/e5-gm.dts
+UI_DTS ?= $(BOOT)/e5-ui.dts
 KCONFIG_BASE ?= $(HERE)/e6.config
 OUT    := $(abspath $(KOUT))
 
@@ -225,7 +225,6 @@ INITRAMFS_FILES ?= \
 	/bin/e5-dhcp|$(INITD)/e5-dhcp.sh|755 \
 	/bin/brightness|$(INITD)/e5-brightness.sh|755 \
 	/bin/blank|$(INITD)/e5-blank.sh|755 \
-	/bin/gmsession|$(INITD)/gmsession|755 \
 	/etc/sdtools.sh|$(INITD)/sdtools.sh|644 \
 	/etc/e5-welcome|$(INITD)/e5-welcome|644
 
@@ -270,8 +269,8 @@ need_cross = @[ -n "$(CROSS_COMPILE)" ] && command -v $(CROSS_COMPILE)gcc >/dev/
         clean clean-rootfs clean-sysroot distclean help vars FORCE
 FORCE:
 
-all: kernel dtb
-	@ls -la $(OUT)/arch/arm/boot/Image $(OUT)/e5.dtb
+all: kernel dtb dtb-ui
+	@ls -la $(OUT)/arch/arm/boot/Image $(OUT)/e5.dtb $(OUT)/e5-ui.dtb
 
 # ------------------------------------------------------------------- kernel
 $(OUT)/.kcfg.args: FORCE
@@ -303,8 +302,8 @@ $(OUT)/e5.dtb: $(DTS)
 	mkdir -p $(@D)
 	$(DTC) -I dts -O dtb -o $@ $<
 
-dtb-gm: $(OUT)/e5-gm.dtb
-$(OUT)/e5-gm.dtb: $(GM_DTS)
+dtb-ui: $(OUT)/e5-ui.dtb
+$(OUT)/e5-ui.dtb: $(UI_DTS)
 	mkdir -p $(@D)
 	$(DTC) -I dts -O dtb -o $@ $<
 # ----------------------------------------------------------------- initramfs

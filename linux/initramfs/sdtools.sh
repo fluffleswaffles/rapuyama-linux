@@ -22,11 +22,11 @@ mntsd() {
 	if [ -n "$SD" ]; then
 		mount -t vfat -o $opts "$SD" /sd || return 1
 	else
-		# emmc (symbian E:) is an mmcblk too: prefer the one holding /linux or /e5
+		# emmc (symbian E:) is an mmcblk too: prefer the one holding /linux, /e5 or /e5linux
 		for d in /dev/mmcblk*p$p; do
 			[ -b "$d" ] || continue
 			mount -t vfat -o $opts "$d" /sd 2>/dev/null || continue
-			if [ -d /sd/linux ] || [ -d /sd/e5 ]; then first=$d; break; fi
+			if [ -d /sd/linux ] || [ -d /sd/e5 ] || [ -d /sd/e5linux ]; then first=$d; break; fi
 			[ -z "$first" ] && first=$d
 			umount /sd
 		done
@@ -38,8 +38,15 @@ mntsd() {
 
 # umntsd   sync + unmount, safe to pull the card
 umntsd() {
+	local m
 	sync
-	umount /sd && echo "/sd unmounted, safe to remove"
+	# the ui session stacks the e5linux folder on /sd and keeps the card on /card:
+	# take off the folder, then /card, then the card itself
+	for m in /sd /card /sd; do
+		grep -q " $m " /proc/mounts || continue
+		umount "$m" || return 1
+	done
+	echo "/sd unmounted, safe to remove"
 }
 
 # bootsd [/dev/mmcblkNp2]   ask init (pid 1, sd_switch handler) to switch_root
