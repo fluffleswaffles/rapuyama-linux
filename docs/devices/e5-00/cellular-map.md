@@ -243,6 +243,8 @@ qemu: --os-timer-selftest (100 expiries, 100 cancel/rearm, 240 slots, long clock
   answered at 3/45/85 s, 21 timer expiries, task 34's DSP request 0x12/0xda answered by the DSP (mdi tx da007c12 ->
   rx da7c0012, twice), SIM IRQs 180-182 once each, secure item 1 "unavailable", clean exit. xo2 had started at 19 s
   uptime: DSP startup traffic -> 15 SBIF writes + reset 0xa. Start the live runtime >= 60 s after boot.
+  (Superseded 2026-12-04: that reset 0xa was patched out (xo5, c6354a04), and the 60 s wait itself broke early
+  launches: the DSP drifts from the handoff snapshot during the gap. The boot step now starts e5rt at once.)
 
 ## Registration attempt (2026-11-10, phone xo4, live + SIM backend + timers + IMEI file)
 - Resource 0xe6 (DSP, dev 0x7c) version 8.6 (E6 9.0). Upstream's modem NET resource 0xc8 is "not identified" on

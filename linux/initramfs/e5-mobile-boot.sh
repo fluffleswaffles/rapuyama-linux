@@ -8,8 +8,12 @@
 #   3. e5rt, lean: only the four E5RT_* settings below (debug traces stall the
 #      DSP link), log /run/e5-mobile/e5rt.log (kept under 256 KB)
 #   4. registration (pnping, 20 x 5 s), then `mobile on`
-# e5rt must start within ~2 min of boot (later: the firmware's dealloc block /
-# reset 9) and only once per boot. /run/e5-mobile/state = starting,
+# e5rt starts as soon as the images and modules are ready, and only once per
+# boot: the DSP keeps running from the handoff on, so the longer the gap, the
+# further it drifts from the snapshot (dealloc with an empty tag, an attach
+# that is never answered, reset 9). The old 60 s wait broke early launches
+# (Symbian's modem still busy at the handoff): 4 of 6 failed, 3 of 3 passed
+# with e5rt at 18-31 s (2026-12-04). Later than 90 s: too-late. /run/e5-mobile/state = starting,
 # registered, not-registered, no-imei, bad-imei, too-late, unavailable, stopped.
 # The IMEI is read by e5rt from its file, never printed here.
 # overrides (tests/test-e5-mobile.sh): LIBEXEC RUN CMDLINE UPTIME SLEEP DBG IMG MOBILE KMSG
@@ -56,7 +60,6 @@ for f in 10480000 1fd50000 1ffe0000 1fb60000 100ec000; do
 done
 # e5mem stays loaded (the runtime reads the uplink puts back through it)
 insmod "$LIBEXEC/rapuyama_sim.ko" || { state unavailable "insmod rapuyama_sim.ko failed"; exit 0; }
-while [ "$(up)" -lt 60 ]; do $SLEEP 2; done
 ip link set phonet0 up
 
 # own session = own CPU autogroup (CONFIG_SCHED_AUTOGROUP), + nice -10: in
