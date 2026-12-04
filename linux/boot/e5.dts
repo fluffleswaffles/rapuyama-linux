@@ -251,6 +251,13 @@
 		 * driver enables its clock.
 		 * second reg: gate 0x02 (res 0x0b EHwClkExtSysClk, the wl1251 ref
 		 * clock), a plain 1/0 reg (power_resources 0x800ab8f4/0x800ab970) */
+		/* CPU clock to 597 MHz before calibrate_delay (issue #5),
+		 * clk-rapuyama-e5-cpu.c: PLL0 window, then the cgc switch/lock regs */
+		cpu-clock@20032600 {
+			compatible = "nokia,rapuyama-e5-cpu-clock";
+			reg = <0x20032600 0x10>, <0x20033000 0x200>;
+		};
+
 		cgc: clock-controller@20032f00 {
 			compatible = "nokia,rapuyama-cgc";
 			reg = <0x20032f00 0x300>, <0x20020804 0x4>;
