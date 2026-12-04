@@ -5,9 +5,7 @@
 #   mobile        status: modem, network, data, APN, bytes, battery
 #   mobile on     data on: PDP context (e5gprs), default route via gprs0
 #                 (metric 600: Wi-Fi and the PC link win while up), DNS when
-#                 Wi-Fi has no default route; with Wi-Fi up the mobile DNS is
-#                 added after Wi-Fi's (musl asks all servers at once and
-#                 ignores refusals), so names keep resolving if Wi-Fi goes away
+#                 Wi-Fi has no default route
 #   mobile off    data off, routes and resolv.conf back; the modem keeps running
 #   mobile setup  asks for the IMEI (*#06# in Symbian, checked: 15 digits +
 #                 check digit) and the APN, saves them on the card
@@ -62,29 +60,6 @@ restore_dns() {
 		cat "$RUN/resolv.conf.saved" > "$ETC/resolv.conf"
 	fi
 	rm -f "$RUN/resolv.conf.saved" "$RUN/resolv.conf.mobile"
-}
-# the mobile DNS as an extra nameserver line after Wi-Fi's: kept in
-# $RUN/resolv.conf.added, put back by `mobile dns-hook` (udhcpc post-bound /
-# post-renew for wlan0 rewrite resolv.conf), taken out by `mobile off`
-add_dns() {
-	grep -qx "nameserver $1" "$ETC/resolv.conf" 2>/dev/null || say "nameserver $1" >> "$ETC/resolv.conf"
-	say "$1" > "$RUN/resolv.conf.added"
-}
-remove_added_dns() {
-	[ -f "$RUN/resolv.conf.added" ] || return 0
-	l="nameserver $(cat "$RUN/resolv.conf.added")"
-	if grep -qx "$l" "$ETC/resolv.conf" 2>/dev/null; then
-		grep -vx "$l" "$ETC/resolv.conf" > "$RUN/resolv.conf.tmp"
-		cat "$RUN/resolv.conf.tmp" > "$ETC/resolv.conf"
-		rm -f "$RUN/resolv.conf.tmp"
-	fi
-	rm -f "$RUN/resolv.conf.added"
-}
-dns_hook() {
-	data_on || exit 0
-	dns=$(field DNS1)
-	[ -n "$dns" ] && add_dns "$dns"
-	exit 0
 }
 field() { sed -n "s/^$1 //p" "$RUN/e5gprs.out" | head -n 1; }
 need_root() { [ "$(id -u)" = 0 ] || { say "mobile: run it as root" >&2; exit 1; }; }
@@ -164,8 +139,6 @@ on() {
 		[ -f "$RUN/resolv.conf.saved" ] || cp "$ETC/resolv.conf" "$RUN/resolv.conf.saved" 2>/dev/null || : > "$RUN/resolv.conf.saved"
 		say "nameserver $dns" > "$RUN/resolv.conf.mobile"
 		cat "$RUN/resolv.conf.mobile" > "$ETC/resolv.conf"
-	elif [ -n "$dns" ]; then
-		add_dns "$dns"
 	fi
 	say "mobile: data on $ip4 ($ifn)"
 }
@@ -175,7 +148,6 @@ off() {
 	if ! data_on; then
 		rm -f "$RUN/e5gprs.pid"
 		restore_dns	# e5gprs may have died with data on
-		remove_added_dns
 		say "mobile: data already off"
 		exit 0
 	fi
@@ -188,7 +160,6 @@ off() {
 	ip route del default dev "$ifn" metric 600 2>/dev/null
 	ip addr flush dev "$ifn" 2>/dev/null
 	restore_dns
-	remove_added_dns
 	say "mobile: data off"
 }
 
@@ -287,7 +258,6 @@ help)
 on) on ;;
 off) off ;;
 setup) setup ;;
-dns-hook) need_root; dns_hook ;;	# udhcpc (wlan0 bound/renew), not for users
 apn) apn_cmd "$2" ;;
 *) say "usage: mobile [on|off|setup|apn <name>]" >&2; exit 1 ;;
 esac
