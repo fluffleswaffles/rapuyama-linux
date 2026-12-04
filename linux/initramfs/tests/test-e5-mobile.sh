@@ -296,9 +296,45 @@ t_wifi_keeps_dns() {
 	echo 'default via 192.168.0.1 dev wlan0' > "$T/routes"
 	mob on
 	check $rc = 0
-	[ "$(cat "$T/etc/resolv.conf")" = "nameserver 192.168.0.1" ] || no "resolv.conf changed"
+	[ "$(cat "$T/etc/resolv.conf")" = "$(printf 'nameserver 192.168.0.1\nnameserver 10.0.0.53')" ] || no "resolv.conf: $(cat "$T/etc/resolv.conf")"
 	grep -v '^ip route show default$' "$T/calls" | grep -q wlan0 && no "wlan touched"
 	grep -q '^ip route add default dev gprs0 metric 600$' "$T/calls" || no "no mobile default route"
+}
+t_wifi_off_removes_added_dns() {
+	mob_setup wifi_off_removes_added_dns; fast
+	echo 'default via 192.168.0.1 dev wlan0' > "$T/routes"
+	mob on; mob off
+	check $rc = 0
+	[ "$(cat "$T/etc/resolv.conf")" = "nameserver 192.168.0.1" ] || no "resolv.conf: $(cat "$T/etc/resolv.conf")"
+	check ! -e "$T/run/e5-mobile/resolv.conf.added"
+}
+t_dns_hook_readds_after_renew() {
+	mob_setup dns_hook_readds_after_renew; fast
+	echo 'default via 192.168.0.1 dev wlan0' > "$T/routes"
+	mob on
+	echo 'nameserver 192.168.1.1' > "$T/etc/resolv.conf"	# wifi's dhcp renew rewrote it
+	mob dns-hook
+	check $rc = 0
+	[ "$(cat "$T/etc/resolv.conf")" = "$(printf 'nameserver 192.168.1.1\nnameserver 10.0.0.53')" ] || no "resolv.conf: $(cat "$T/etc/resolv.conf")"
+	mob dns-hook	# twice: no duplicate line
+	[ "$(grep -c 10.0.0.53 "$T/etc/resolv.conf")" = 1 ] || no "duplicate mobile dns"
+	mob off
+	[ "$(cat "$T/etc/resolv.conf")" = "nameserver 192.168.1.1" ] || no "after off: $(cat "$T/etc/resolv.conf")"
+}
+t_dns_hook_data_off() {
+	mob_setup dns_hook_data_off; fast
+	mob dns-hook
+	check $rc = 0
+	[ "$(cat "$T/etc/resolv.conf")" = "nameserver 192.168.0.1" ] || no "resolv.conf changed: $(cat "$T/etc/resolv.conf")"
+}
+t_nowifi_then_wifi_then_off() {
+	mob_setup nowifi_then_wifi_then_off; fast
+	mob on	# no wifi: resolv.conf = mobile dns only
+	echo 'nameserver 192.168.1.1' > "$T/etc/resolv.conf"	# wifi came up, its dhcp wrote this
+	mob dns-hook
+	[ "$(cat "$T/etc/resolv.conf")" = "$(printf 'nameserver 192.168.1.1\nnameserver 10.0.0.53')" ] || no "after hook: $(cat "$T/etc/resolv.conf")"
+	mob off
+	[ "$(cat "$T/etc/resolv.conf")" = "nameserver 192.168.1.1" ] || no "after off: $(cat "$T/etc/resolv.conf")"
 }
 t_status_on() {
 	mob_setup status_on; fast

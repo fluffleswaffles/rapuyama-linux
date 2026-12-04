@@ -1,0 +1,8 @@
+#!/bin/sh
+# udhcpc hook (alpine default.script), installed as
+# /etc/udhcpc/post-bound/e5-mobile and /etc/udhcpc/post-renew/e5-mobile on
+# the sd rootfs: Wi-Fi's dhcp rewrote resolv.conf, put the mobile DNS back
+# after Wi-Fi's while mobile data is on (see `mobile`, e5-mobile.sh)
+[ "$interface" = wlan0 ] || exit 0
+[ -x /usr/bin/mobile ] && /usr/bin/mobile dns-hook > /dev/null 2>&1
+exit 0

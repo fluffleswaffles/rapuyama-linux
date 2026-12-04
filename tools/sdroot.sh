@@ -116,6 +116,9 @@ if [ "$DEV" = e5 ]; then
 	$SUDO install -D -m 755 "$TOP/linux/initramfs/e5-mobile-boot.sh" "$MNT/usr/libexec/e5/mobile-boot"
 	$SUDO install -D -m 755 "$TOP/linux/initramfs/e5-mobile.sh" "$MNT/usr/bin/mobile"
 	$SUDO install -D -m 644 "$TOP/linux/initramfs/e5-mobile.txt" "$MNT/usr/share/doc/e5/mobile.txt"
+	for h in post-bound post-renew; do
+		$SUDO install -D -m 755 "$TOP/linux/initramfs/e5-mobile-dns.hook" "$MNT/etc/udhcpc/$h/e5-mobile"
+	done
 	CELL="${E5_CELL_OUT:-$TOP/work/e5-cell}"
 	for f in "$CELL/e5rt" "$CELL/e5gprs" "$CELL/pnping" "$CELL/e5mem.ko" \
 		"${KOUT:-$TOP/linux/kernel/build-e5}/drivers/misc/rapuyama_sim.ko"; do
