@@ -47,6 +47,15 @@ struct keyd_cell {
 extern const struct keyd_cell keyd_cells[3][10];	/* layer.h */
 extern const char keyd_navline[];
 
+/* The picture can follow the console keymap that is loaded now (any layout, QWERTY or AZERTY):
+ * base = the kernel's table 0 and fn = the Fn table (128), 128 entries each, indexed by keycode.
+ * Key letters come from base, Fn symbols from fn; a key whose fn entry equals its base entry (or is
+ * empty) shows nothing. Without a call, the generated keyd_cells (layer.h) are used. */
+#define KEYD_MAP_KEYS 128
+void keyd_use_map(const uint16_t base[KEYD_MAP_KEYS], const uint16_t fn[KEYD_MAP_KEYS]);
+/* back to the generated cells */
+void keyd_use_default(void);
+
 /* one input event (EV_KEY): value 0 up, 1 down, 2 repeat -> KEYD_* bits */
 unsigned keyd_event(struct keyd_state *s, int code, int value);
 

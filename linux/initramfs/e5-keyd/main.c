@@ -8,6 +8,7 @@
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <linux/kd.h>
+#include <linux/keyboard.h>
 #include <poll.h>
 #include <stdio.h>
 #include <string.h>
@@ -154,6 +155,56 @@ static const struct keyd_font *font(struct keyd_font *f, const char *path,
 	return keyd_font_psf(f, buf, slurp(path, buf, max)) ? con : f;
 }
 
+/* the console keymap that is loaded now: table 0 and the Fn table (CtrlR, 128), by keycode.
+ * 0 = read, -1 = no console or no tables */
+static int read_keymap(uint16_t base[KEYD_MAP_KEYS], uint16_t fn[KEYD_MAP_KEYS])
+{
+	int fd = open("/dev/tty0", O_RDONLY | O_NOCTTY | O_CLOEXEC), ok = 0;
+
+	if (fd < 0)
+		fd = open("/dev/tty1", O_RDONLY | O_NOCTTY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	for (int t = 0; t < 2; t++) {
+		uint16_t *out = t ? fn : base;
+
+		for (int k = 0; k < KEYD_MAP_KEYS; k++) {
+			struct kbentry ke = { .kb_table = t ? 128 : 0, .kb_index = k };
+
+			out[k] = ioctl(fd, KDGKBENT, &ke) < 0 || ke.kb_value == K_HOLE ||
+				 ke.kb_value == K_NOSUCHMAP ? 0 : ke.kb_value;
+		}
+		ok += out[16] != 0 || out[30] != 0;
+	}
+	close(fd);
+	return ok == 2 ? 0 : -1;
+}
+
+/* draw the picture from the loaded keymap and put it on the overlay; only when the keymap changed
+ * (a layout loaded later, by lvlayout, shows up the next time Fn is pressed) */
+static void paint(uint32_t px[KEYD_H][KEYD_W], const struct keyd_font *pb, const struct keyd_font *ps)
+{
+	static uint16_t old[2][KEYD_MAP_KEYS], now_[2][KEYD_MAP_KEYS];
+	static int have;
+	int fd;
+
+	if (read_keymap(now_[0], now_[1]) == 0) {
+		if (have && !memcmp(old, now_, sizeof(old)))
+			return;
+		memcpy(old, now_, sizeof(old));
+		have = 1;
+		keyd_use_map(now_[0], now_[1]);
+	} else if (have) {
+		return;
+	}
+	keyd_render(px, pb, ps);
+	fd = open(OVL, O_WRONLY | O_CLOEXEC);
+	if (fd >= 0) {
+		write_all(fd, px, sizeof(uint32_t) * KEYD_H * KEYD_W);
+		close(fd);
+	}
+}
+
 static long now(void)
 {
 	struct timespec ts;
@@ -212,6 +263,7 @@ int main(void)
 		return 0;
 	}
 	close(fd);
+	paint(px, pb, ps);      /* the same picture, from the loaded keymap */
 	put(OVL_ON, "0");
 	fb = open("/dev/fb0", O_RDWR | O_CLOEXEC);
 	klog(n == 2 ? "fn picture + power key ready" : "fn picture ready");
@@ -246,7 +298,13 @@ int main(void)
 					s.blanked = true;
 				if (ev[k].value == 1)
 					last = now();
-				apply(fb, keyd_event(&s, ev[k].code, ev[k].value));
+				{
+					unsigned act = keyd_event(&s, ev[k].code, ev[k].value);
+
+					if (act & KEYD_SHOW)
+						paint(px, pb, ps);
+					apply(fb, act);
+				}
 			}
 		}
 	}

@@ -2,6 +2,7 @@
  * Fn toggles, any other key press ends it), the power key screen toggle, and
  * the key picture and its fonts (psf files or the console font). No I/O
  * here (host tests: test_core.c). */
+#include <stdio.h>
 #include <string.h>
 #include "keyd.h"
 #include "layer.h"	/* keyd_cells, keyd_navline (from tools/e5_keys.py) */
@@ -43,6 +44,76 @@ bool keyd_power_edge(struct keyd_state *s, long ms)
 }
 
 typedef uint32_t picture[KEYD_H][KEYD_W];
+
+/* ---- the cells from a loaded console keymap ---- */
+/* keycodes of the 3 x 10 cells, by position (linux input-event-codes.h) */
+static const unsigned char cell_code[3][10] = {
+	{ 16, 17, 18, 19, 20, 21, 22, 23, 24, 25 },
+	{ 30, 31, 32, 33, 34, 35, 36, 37, 38, 14 },
+	{ 44, 45, 46, 47, 48, 49, 50, 51, 52, 28 },
+};
+#define KC_BKSP	14
+#define KC_ENTER 28
+/* console keymap values: type = v >> 8 */
+#define V_TYPE(v)	((v) >> 8)
+#define V_VAL(v)	((v) & 0xff)
+#define T_LATIN	0
+#define T_FN	1
+#define T_LETTER 11
+
+static struct keyd_cell live[3][10];
+static char live_sym[3][10][8], live_lab[3][10][8];
+static const struct keyd_cell (*cells)[10] = keyd_cells;
+
+/* a printable ASCII character of a keymap value, 0 when it is none */
+static char ascii_of(uint16_t v)
+{
+	if ((V_TYPE(v) == T_LATIN || V_TYPE(v) == T_LETTER) && V_VAL(v) >= 32 && V_VAL(v) < 127)
+		return (char)V_VAL(v);
+	return 0;
+}
+
+void keyd_use_map(const uint16_t base[KEYD_MAP_KEYS], const uint16_t fn[KEYD_MAP_KEYS])
+{
+	for (int r = 0; r < 3; r++) {
+		for (int c = 0; c < 10; c++) {
+			int kc = cell_code[r][c];
+			struct keyd_cell *k = &live[r][c];
+			char *sym = live_sym[r][c], *lab = live_lab[r][c], ch;
+			uint16_t b = base[kc], f = fn[kc];
+
+			sym[0] = lab[0] = 0;
+			sym[1] = lab[1] = 0;
+			k->accent = false;
+			if (kc == KC_BKSP) {
+				strcpy(lab, "<-");
+			} else if (kc == KC_ENTER) {
+				strcpy(lab, "Ent");
+			} else if ((ch = ascii_of(b))) {
+				lab[0] = (ch >= 'a' && ch <= 'z') ? (char)(ch - 32) : ch;
+			}
+			if (f && f != b) {
+				if (V_TYPE(f) == T_FN && V_VAL(f) < 12) {
+					snprintf(sym, 8, "F%d", V_VAL(f) + 1);
+					k->accent = true;
+				} else if (V_TYPE(f) == T_FN && V_VAL(f) == 22) {      /* K_REMOVE */
+					strcpy(sym, "Del");
+					k->accent = true;
+				} else if ((ch = ascii_of(f))) {
+					sym[0] = ch;
+				}
+			}
+			k->sym = sym;
+			k->label = lab;
+		}
+	}
+	cells = (const struct keyd_cell (*)[10])live;
+}
+
+void keyd_use_default(void)
+{
+	cells = keyd_cells;
+}
 
 static void fill(picture px, int x0, int y0, int x1, int y1, uint32_t col)
 {
@@ -167,7 +238,7 @@ void keyd_render(picture px, const struct keyd_font *big,
 	fill(px, 0, 0, KEYD_W, KEYD_TOP, KEYD_AMBER);
 	for (int r = 0; r < 3; r++) {
 		for (int c = 0; c < 10; c++) {
-			const struct keyd_cell *k = &keyd_cells[r][c];
+			const struct keyd_cell *k = &cells[r][c];
 			int x = c * KEYD_CELL_W, y = KEYD_TOP + r * KEYD_CELL_H;
 			bool empty = !k->sym[0];
 
