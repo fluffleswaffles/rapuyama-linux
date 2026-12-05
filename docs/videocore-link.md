@@ -130,7 +130,7 @@ Panel DCS used by the Symbian driver: 0x11/0x10 sleep, 0x29 display on, 0x3a col
 
 `tools/vcemu/run_panel.py` runs the Symbian display stack straight from kern.bin (panel driver 0x8034ed18.., display chipset, dispcommanddrv, vcdispman) with the kernel stubbed: module .data loaded from the ROM image headers, static ctors run, RArray code executed natively, DFCs/timers scheduled, VC replies faked ({token, 0}; DCS reads answer the E6 panel 01 8b 79). Captured messages: `symbian-display-sequence-warm.txt`.
 
-Install (FUN_8034f2d0 + FUN_8034f1c8, display 0 = panel id 0x018b79 from c80124ec[0]): panel config (identical to vcprobe's), DSPC ping (cmd 5).
+Install (FUN_8034f2d0 + FUN_8034f1c8, display 0 = panel id 0x018b79 from c80124ec[0]): panel config, DSPC ping (cmd 5).
 
 Op 1 (init), on E6 (bus type 0xc, interface id 4):
 - reads 0a 0b 0c 0d 0e, then dc db da (panel id)

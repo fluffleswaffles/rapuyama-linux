@@ -11,6 +11,10 @@ ip=${IP:-ip}
 pause=${SLEEP:-sleep}
 apns=${APNS:-/usr/share/rapuyama-modem/apns.tsv}
 resolv=${RESOLV:-/etc/resolv.conf}
+sysfs=${SYSFS:-/sys/class/net}
+# 20 s: after a wake from CELL_PCH the data bearer can stay dead while the radio works; a slow RACH wake takes ~8 s
+stall=${MODEM_DATA_STALL:-20}
+case "$stall" in ''|*[!0-9]*) echo "MODEM_DATA_STALL=$stall is not a number of seconds; using 20" >&2;stall=20;; esac
 test "$#" -le 1 || { echo 'usage: modem-data-connect [PROFILE]' >&2; exit 2; }
 profile=${1:-}
 test "$(id -u)" = 0
@@ -20,7 +24,7 @@ healthy(){
 	test ! -e "$owner_dir/isasw.exit" &&
 	test "$(cat "$owner_dir/isasw.pid")" = "$owner" &&
 	kill -0 "$owner" 2>/dev/null &&
-	test "$(readlink "$proc/$owner/exe")" = "$runtime"
+	case "$(readlink "$proc/$owner/exe")" in "$runtime"|"$runtime (deleted)") ;; *) false;; esac
 }
 healthy
 test -x "$lib/modem-gprs"
@@ -169,8 +173,25 @@ kill -0 "$client"
 printf 'owner=%s\ninterface=%s\naddress=%s/%s\ntable=%s\nresolver=%s\n' \
 	"$owner" "$iface" "$address" "$prefix" "$table" "$resolv" > "$state/ready"
 cat "$state/ready"
+counter(){ cat "$sysfs/$iface/statistics/$1" 2>/dev/null || true; }
+rx=$(counter rx_packets);tx=$(counter tx_packets);quiet=0;blind=
 while kill -0 "$client" 2>/dev/null; do
 	healthy
 	"$pause" 1
+	now_rx=$(counter rx_packets);now_tx=$(counter tx_packets)
+	case "$now_rx$now_tx$rx$tx" in ''|*[!0-9]*)
+		if test "$stall" -gt 0 && test -z "$blind"; then
+			blind=1;echo "no packet counters in $sysfs/$iface/statistics: the stall watchdog is off" >&2
+		fi
+		rx=$now_rx;tx=$now_tx;continue;;
+	esac
+	if test "$now_rx" != "$rx"; then rx=$now_rx;tx=$now_tx;quiet=0;continue;fi
+	# idle time is not a stall: count only from the first packet sent since the last reply
+	if test "$now_tx" = "$tx"; then quiet=0;continue;fi
+	quiet=$((quiet+1))
+	if test "$stall" -gt 0 && test "$quiet" -ge "$stall" && test $((now_tx-tx)) -ge 3; then
+		echo "no downlink for ${quiet}s while $((now_tx-tx)) packets went out: ending the session" >&2
+		exit 3
+	fi
 done
 wait "$client"

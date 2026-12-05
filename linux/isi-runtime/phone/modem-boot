@@ -14,13 +14,17 @@ case "${1:-}" in
 esac
 mkdir "$state/watcher" 2>/dev/null || exit 0
 echo "$$" > "$state/watcher/pid"
-listener=;data=;failed=1;reason=activation
+lock=/tmp/isasw-call-lock
+holder=$(cat "$lock/pid" 2>/dev/null || true)
+if test -d "$lock" && ! { test -n "$holder" && kill -0 "$holder" 2>/dev/null; }; then rm -f "$lock/pid";rmdir "$lock" 2>/dev/null || true;fi
+listener=;data=;health=;failed=1;reason=activation
 printf '%s\n' starting > "$state/status"
 finish(){
  trap - 0 HUP INT TERM
  if test -n "$listener"; then kill "$listener" 2>/dev/null || true;wait "$listener" 2>/dev/null || true;fi
  if test -n "$data"; then kill "$data" 2>/dev/null || true;wait "$data" 2>/dev/null || true;fi
- rm -f "$state/sms-listener.pid" "$state/signal" "$state/call" "$state/calls" "$state/watcher/pid"
+ if test -n "$health"; then kill "$health" 2>/dev/null || true;wait "$health" 2>/dev/null || true;fi
+ rm -f "$state/sms-listener.pid" "$state/smsd.pid" "$state/signal" "$state/call" "$state/calls" "$state/watcher/pid"
  rmdir "$state/watcher" 2>/dev/null || true
  if test "$failed" = 1; then
   /usr/bin/yamashell-modem-state --offline >/dev/null 2>&1 || true
@@ -45,12 +49,14 @@ modem-incoming-ready >> /tmp/modem-startup.log 2>&1 || exit 1
 : "${MODEM_SMS_INBOX:=${XDG_DATA_HOME:-${HOME:-/root}/.local/share}/yamashell/messages-incoming}"
 export MODEM_SMS_INBOX
 mkdir -p "$MODEM_SMS_INBOX"
-PHONET_LOCAL_OBJECT=0xa7 "$lib/phonet-client" --sms-listen > /tmp/modem-receive.log 2>&1 &
+: > /tmp/modem-receive.log
+modem-smsd "$owner" &
 listener=$!
-echo "$listener" > "$state/sms-listener.pid"
 # mobile data follows its setting from here on
 modem-data "$owner" > /tmp/modem-data.log 2>&1 &
 data=$!
+modem-health "$owner" >> /tmp/modem-health.log 2>&1 &
+health=$!
 rm -f "$state/failed"
 printf '%s\n' ready > "$state/status"
 reason=runtime

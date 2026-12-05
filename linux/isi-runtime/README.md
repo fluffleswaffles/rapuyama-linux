@@ -51,6 +51,26 @@ On the phone, `init.sh` calls `modem-boot`, which runs `modem-start` once per bo
 
 Once the modem is ready, `modem-boot` starts `modem-data`. With `mobile_data=1` in Yamashell, it waits for network registration and keeps one `modem-data-connect` session running. The `apn` setting selects an explicit profile; an empty setting uses automatic APN selection. Failed sessions reconnect after 10 s, doubling up to 1 min. The service sets the clock once through NTP for HTTPS certificate validation and ends the session within 2 s of disabling mobile data. `/run/rapuyama-modem/data` publishes `off`, `waiting`, `connecting`, `connected ADDRESS`, `retry SECONDS` or `failed` for the status bar and Settings.
 
+## Telephony tools
+
+`build.sh` also builds these AF_PHONET clients (message layouts after the TSY in `symbian/FCL.sf.incubator.modemadaptation`):
+
+- `modem-ussd CODE`: one USSD session. One stdout line per event (`request`, `reply`, `notify`, `end`, `error`); when the network asks, the next stdin line is the answer.
+- `modem-callctl`: one request during a call: `status`, `hold ID`, `retrieve ID`, `swap`, `conference [ID]`, `split ID`, `transfer`, `answer ID`, `release ID|conference|all`, `dtmf DIGITS`, `dtmf-stop`, `dial NUMBER`.
+- `modem-sim`: the SIM phonebook over `PN_UICC`: `apps`, `adn [FIRST [LAST]]`, `write-adn RECORD NAME NUMBER`, `delete-adn RECORD`.
+- `sms-submit NUMBER TEXT`: an SMS to any address type (`MODEM_SMS_TYPE=hh`). It never resends after a timeout. `modem-sms` sends through it with the service centre from `modem_smsc=` in the settings, because after the handoff the modem's own parameter set can have none.
+- `phonet-client-repo`: `phonet-client`/`phonet-test` built from source, a drop-in for the packaged binary.
+
+`modem-trace status|on|off|clear` controls the ISI trace for the next boot (`modem_trace` in the settings). The trace holds numbers and message text, and PAP/CHAP profiles are refused while it runs.
+
+`modem_call_item01=hh` sets audio item 01 once a call is up; `modem_media_item01=hh` makes `modem-pcm` restore it after a media stream.
+
+`modem-data-connect` ends a session when packets go out and nothing comes back for `MODEM_DATA_STALL` seconds (default 20), and `modem-data` reconnects. On UMTS the firmware's RRC keeps its RLC PDU size snapshot through CELL_PCH, so a cell update straight back to CELL_DCH re-established nothing while the network re-established RB5, and every downlink PDU fell outside the window. The runtime replaces that comparison (`c64e5bb4`) and re-establishes AM bearers from RB5 up in such a cell update.
+
+`modem-health` (started by `modem-boot`) switches RF off and on after `MODEM_HEALTH_GRACE` seconds (180) without service, restarts the runtime with `modem-restart` if that does not help, and saves a capture to `modem-captures/` on the memory card each time. `modem_health=0` turns it off.
+
+`modem-snapshot` forks a frozen copy of the runtime with the radio off; `modem-restart` wakes that copy in place of a crashed or stuck runtime. Without a copy it starts the handoff image with `ISI_RESTART=1`, which can hang or reset the phone on a DSP that was already used.
+
 ## Packet data
 
 The build also produces `modem-gprs`. `--probe` reads the GPDS version and status; `--data APN` attaches, creates a pipe and activates a PDP context. Attach requests use `FOLLOW_ON` and proceed directly to context setup. An attach can take up to 120 s. The client retries `ACCESS_BARRED` (`cause fd`) up to three attaches in total, 10 s apart; `modem-data-connect` allows up to 400 s for setup. A client timeout does not cancel a pending firmware radio operation.

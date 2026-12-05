@@ -20,11 +20,10 @@ if [ -z "$E6_ROOT" ]; then
 	mount -t devpts devpts /dev/pts
 	mount -t tmpfs tmp /tmp
 fi
-# /run lives on the card there, a stale seatd.sock would keep seatd from starting
 mount -t tmpfs run /run
 
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root TERM=vt100 PS1='e6:\w# '
-# busybox line editing only does utf-8 (cyrillic in weston-terminal) with this
+# busybox line editing only does utf-8 with this
 export LANG=C.UTF-8
 hostname e6
 
@@ -33,7 +32,7 @@ log() { echo "e6: $*" > /dev/kmsg; }
 # the "alive" heartbeat is written by the kernel straight into ramcon now
 # (mach-rapuyama, every 10 s), so it no longer floods the console
 
-log "init.sh v8 (usb shell + weston, tty1 shell as fallback)${E6_ROOT:+, on the sd rootfs}"
+log "init.sh v9 (usb shell + yamashell, tty1 shell as fallback)${E6_ROOT:+, on the sd rootfs}"
 
 # keep the diagnostic command across switch_root without modifying the card
 if [ -r /etc/e6-check.sh ] && [ -z "$E6_ROOT" ]; then
@@ -75,6 +74,10 @@ if [ ! -r "$cal" ] && [ -x /usr/bin/rapuyama-charge-calibrate ]; then
 fi
 if [ -x /usr/bin/rapuyama-charge ] && [ -r "$cal" ]; then
 	/usr/bin/rapuyama-charge "$cal" >> /run/rapuyama-charge.log 2>&1 &
+fi
+
+if [ -f /usr/lib/modules/vc-camera.ko ]; then
+	( for i in $(seq 1 30); do insmod /usr/lib/modules/vc-camera.ko 2>/dev/null && break; sleep 1; done ) &
 fi
 
 # swap: compressed zram first (the card is slow), then /swapfile on the card
@@ -150,21 +153,6 @@ usb_shell() {
 	done
 }
 
-fb_test() {
-	n=0
-	while [ ! -c /dev/fb0 ] && [ "$n" -lt 10 ]; do
-		n=$((n + 1))
-		sleep 1
-	done
-	if [ ! -c /dev/fb0 ]; then
-		log "framebuffer test requested but /dev/fb0 is missing"
-	elif /usr/bin/fbtest > /dev/kmsg 2>&1; then
-		log "framebuffer test pattern written"
-	else
-		log "framebuffer test pattern failed"
-	fi
-}
-
 # shell on the phone's own screen (fbcon = tty1) + keypad. respawns on exit
 screen_shell() {
 	n=0
@@ -187,45 +175,16 @@ to_kmsg() {
 	done
 }
 
-# weston with seatd, if it dies right away again with libseat noop
 gui() {
-	local n=0 t
-	while ! ls /dev/dri/card* > /dev/null 2>&1 && [ "$n" -lt 20 ]; do
-		n=$((n + 1))
-		sleep 1
-	done
-	if ! ls /dev/dri/card* > /dev/null 2>&1; then
-		log "no /dev/dri/card* after 20 s, no weston"
-		return 1
-	fi
-	if grep -q 'e6.gui=yamashell' /proc/cmdline && [ -x /usr/bin/yamashell-session ]; then
-		log "starting yamashell (VC composition)"
-		t=$(cut -d. -f1 /proc/uptime)
-		/usr/bin/yamashell-session 2>&1 | to_kmsg yamashell
-		t=$(($(cut -d. -f1 /proc/uptime) - t))
-		log "yamashell exited after $t s"
-		log "yamashell stopped, starting weston"
-	fi
-	export XDG_RUNTIME_DIR=/run/user/0 SHELL=/bin/sh
-	mkdir -p /run/user/0 /var/cache/fontconfig
-	chmod 700 /run/user/0
-
-	[ -S /run/seatd.sock ] || { seatd 2>&1 | to_kmsg seatd & }
-	n=0
-	while [ ! -S /run/seatd.sock ] && [ "$n" -lt 10 ]; do
-		n=$((n + 1))
-		sleep 1
-	done
-	for b in seatd noop; do
-		log "starting weston (libseat $b)"
-		t=$(cut -d. -f1 /proc/uptime)
-		LIBSEAT_BACKEND=$b weston 2>&1 | to_kmsg weston
-		t=$(($(cut -d. -f1 /proc/uptime) - t))
-		log "weston (libseat $b) exited after $t s"
-		# it ran for a while = it worked, a plain restart is fine
-		[ "$t" -gt 30 ] && return 0
-	done
-	return 1
+	local t
+	[ -x /usr/bin/yamashell-session ] || return 1
+	log "starting yamashell"
+	t=$(cut -d. -f1 /proc/uptime)
+	/usr/bin/yamashell-session 2>&1 | to_kmsg yamashell
+	t=$(($(cut -d. -f1 /proc/uptime) - t))
+	log "yamashell exited after $t s"
+	# it ran for a while = it worked, a plain restart is fine
+	[ "$t" -gt 30 ]
 }
 
 if grep -q e6.usbsh /proc/cmdline; then
@@ -233,7 +192,6 @@ if grep -q e6.usbsh /proc/cmdline; then
 	# after the test pattern, else the pattern lands on top of the shell.
 	# e6.nogui on the cmdline = straight to the screen shell
 	{
-		grep -q e6.fbtest /proc/cmdline && fb_test
 		if ! grep -q e6.nogui /proc/cmdline; then
 			while gui; do
 				sleep 1

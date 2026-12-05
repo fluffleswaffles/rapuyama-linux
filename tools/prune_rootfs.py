@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
 # shrink an alpine armhf rootfs to what the listed programs really load:
 # keep the DT_NEEDED closure of the roots, drop every other elf, plus docs,
-# locales and other data nobody reads. weston pulls mesa-gbm -> mesa ->
-# llvm (200+ MB) as a package dep but only dlopens it for the gl renderer,
-# we run pixman, so the closure leaves it out
+# locales and other data nobody reads
 # usage: prune_rootfs.py <rootfs> <root path>...
 import os
 import subprocess
 import sys
 
-# usr/lib/weston = weston's rpath (libexec_weston)
-LIBDIRS = ['lib', 'usr/lib', 'usr/lib/weston']
+LIBDIRS = ['lib', 'usr/lib']
 # data dirs under usr/share that are read at runtime, the rest goes
-KEEP_SHARE = {'X11', 'fonts', 'fontconfig', 'weston', 'libinput', 'wayland',
-	'apk', 'misc', 'terminfo', 'icons', 'xkeyboard-config-2', 'applications', 'pixmaps', 'dbus-1'}
+KEEP_SHARE = {'X11', 'fonts', 'fontconfig', 'wayland',
+	'apk', 'misc', 'terminfo', 'icons', 'xkeyboard-config-2', 'applications', 'pixmaps', 'dbus-1',
+	'alsa'}
 
 
 def is_elf(p):

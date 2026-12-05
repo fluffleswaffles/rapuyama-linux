@@ -2,11 +2,11 @@
 set -eu
 umask 077
 encode(){
-	case "$1" in +*) number=${1#?};; *) echo 'use an international number starting with +' >&2; return 2;; esac
-	case "$number" in ''|*[!0-9]*) return 2;; esac
-	n=${#number};test "$n" -ge 3 && test "$n" -le 15 || return 2
+	case "$1" in +*) number=${1#?};type=11;max=15;; *) number=$1;type=01;max=20;; esac
+	case "$number" in ''|*[!0-9]*) echo 'use digits, or an international number starting with +' >&2; return 2;; esac
+	n=${#number};test "$n" -ge 3 && test "$n" -le "$max" || return 2
 	length=$(( (6+2*n+3)/4*4 ))
-	body=$(printf '0100020704010003%02x110000%02x' "$length" "$n")
+	body=$(printf '0100020704010003%02x%s0000%02x' "$length" "$type" "$n")
 	while test -n "$number"; do
 		rest=${number#?};digit=${number%"$rest"};number=$rest
 		body=$body$(printf '00%02x' "'$digit")
@@ -25,7 +25,23 @@ if test "$seconds" = 0; then wait_mode=call;fi
 lib=/usr/libexec/rapuyama-modem
 test ! -e /tmp/isasw.exit
 read owner < /tmp/isasw.pid;kill -0 "$owner"
-mkdir /tmp/isasw-call-lock || { echo 'another call command is running' >&2; exit 1; }
+# a lock whose holder was killed without its trap (KILL, OOM) is taken over
+lock=${MODEM_CALL_LOCK:-/tmp/isasw-call-lock}
+call_lock(){
+	if mkdir "$lock" 2>/dev/null; then echo "$$" > "$lock/pid";return 0;fi
+	holder=$(cat "$lock/pid" 2>/dev/null || true)
+	# a holder between its mkdir and its pid
+	if test -z "$holder"; then sleep 1;holder=$(cat "$lock/pid" 2>/dev/null || true);fi
+	case "$holder" in
+	 ''|*[!0-9]*) ;;
+	 *) if kill -0 "$holder" 2>/dev/null && grep -qa -e modem-call -e modem-answer "/proc/$holder/cmdline" 2>/dev/null; then return 1;fi;;
+	esac
+	echo "taking over the call lock of ${holder:-nobody}" >&2
+	rm -f "$lock/pid";rmdir "$lock" 2>/dev/null || true
+	mkdir "$lock" 2>/dev/null || return 1
+	echo "$$" > "$lock/pid"
+}
+call_lock || { echo 'another call command is running' >&2; exit 1; }
 app=;clock=;dialed=;child=
 log=/tmp/isasw-call-$$.log
 finish(){
@@ -34,8 +50,18 @@ finish(){
 	if test -n "$dialed"; then PHONET_LOCAL_OBJECT=0xa3 "$lib/phonet-client" --send c9 09f00108040103;fi
 	if test -n "$app"; then PHONET_LOCAL_OBJECT=0xa4 "$lib/phonet-client" --send 0b "04${app}0000";fi
 	if test -n "$clock"; then rmmod audio_clock;fi
-	rmdir /tmp/isasw-call-lock
+	rm -f "$lock/pid";rmdir "$lock"
 	exit "$status"
+}
+# MODEM_CALL_ITEM01=hh: audio item 01 after the speech policy
+item01(){
+	value=${MODEM_CALL_ITEM01:-}
+	settings=${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/yamashell/settings.conf
+	if test -z "$value" && test -f "$settings"; then value=$(sed -n 's/^modem_call_item01=//p' "$settings" | tail -1);fi
+	test -n "$value" && test "$value" != none || return 0
+	case "$value" in [0-9a-f][0-9a-f]) ;; *) echo 'audio item 01: two lowercase hex digits' >&2;return 0;; esac
+	PHONET_LOCAL_OBJECT=0xa4 "$lib/phonet-client" --send 0b "14${app}06000000010308010000${value}0000" > /tmp/isasw-call-item01
+	if grep -q 'res 0b: 42 15 06 00' /tmp/isasw-call-item01; then echo "audio item 01 = $value accepted";else cat /tmp/isasw-call-item01;echo "audio item 01 = $value refused";fi
 }
 trap finish 0
 trap 'exit 143' HUP INT TERM
@@ -55,8 +81,11 @@ child=$!;configured=;i=0
 while kill -0 "$child" 2>/dev/null && { test "$seconds" = 0 || test "$i" -lt "$seconds"; }; do
 	if test -z "$configured" && grep -Eq 'res c9: ([0-9a-f]{2} 0f [0-9a-f]{2} .* 0a 04 0[348]|41 0e f0 01 0b 08 [0-9a-f]{2} [0-9a-f]{2} [0-9a-f]{2} 0[348])' "$log"; then
 		PHONET_LOCAL_OBJECT=0xa4 "$lib/phonet-client" --send 0b "14${app}0500000008030800000001000003080200000100000308070000010000030808000001000003080c00000100000308060000010000030805000021000003080e0000010000" > /tmp/isasw-call-audio
-		grep -q 'res 0b: 42 15 05 00' /tmp/isasw-call-audio
+		if ! grep -q 'res 0b: 42 15 05 00' /tmp/isasw-call-audio; then
+			cat /tmp/isasw-call-audio;echo 'speech output policy refused' >&2;exit 1
+		fi
 		configured=1;echo 'speech output policy accepted'
+		item01
 	fi
 	kill -0 "$owner" || exit 1
 	sleep 1;i=$((i+1))

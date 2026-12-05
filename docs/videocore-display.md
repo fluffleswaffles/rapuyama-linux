@@ -10,20 +10,15 @@
 4. Exposes a 640x480 XRGB8888 KMS device (`/dev/dri/card0`), plus `/dev/fb0` through the drm fbdev emulation.
 5. Pushes the frame to the VideoCore whenever it changes.
 
-fbcon runs on it, so the kernel console and the shell are visible on the phone itself. The log of the first run is in [`first-display_SUCCESS.log`](first-display_SUCCESS.log).
+fbcon runs on it, so the kernel console and the shell are visible on the phone itself.
 
 ## Wayland (runs on the phone since 18.10.2026)
 
-Daily config: `Image` + `e6-vc-565.dtb` from `build-vc.sh` (`videocore.dma=1 videocore.rgb565=1`), booted with `e6bfix.sis` (see [`../linux/boot/README.md`](../linux/boot/README.md)). ~9-16 fps full screen, picture correct.
+Daily config: `Image` + `e6.dtb` from `megabuild.sh` (`videocore.dma=1 videocore.rgb565=1`), booted with `e6bfix.sis` (see [`../linux/boot/README.md`](../linux/boot/README.md)). ~9-16 fps full screen, picture correct.
 
 - the fbdev layer of `videocore.c` is a tiny KMS driver (simple display pipe, gem shmem, shadow plane, `late_initcall` so drm core is up first). a commit copies the damage into `vc->fb` and wakes the push thread. fake vblank events, 60 Hz mode, frames that come faster than the bus are merged
-- weston sends a commit with no damage clips before every real one, the helper calls that a full screen update -> 0-clip commits are diffed row by row against `vc->fb`
-- userspace = alpine 3.24 armhf (`linux/initramfs/alpine.sh`, pruned by `tools/prune_rootfs.py`): seatd + weston (pixman) + `foot` (redraws only changed cells, weston-terminal redrew the whole window on every key)
+- userspace = alpine 3.24 armhf (`linux/initramfs/alpine.sh`, pruned by `tools/prune_rootfs.py`) under yamashell
 - keyboard: `linux/initramfs/xkb-e6`. fn = level 3 (yellow symbols), sym = en/ru, fn+space = tab, fn+backspace = escape
-- `fps` / `fps line` in the on-screen terminal: full screen scroll / one line counter for 12 s, then the driver's 10 s frame counts. `N / 10` is the measured update rate; `1000000 / push_us` is only a push-time ceiling, excluding application/compositor/commit costs. The script now reads uptime with the shell builtin, avoiding a fork and `cut` process for every output line
-
-<img src="weston-live.jpg" alt="weston running in live" width="400">
-<img src="weston-qemu-preview.png" alt="weston running in qemu" width="400">
 
 ## Speed (18.10.2026)
 
@@ -63,7 +58,6 @@ Daily config: `Image` + `e6-vc-565.dtb` from `build-vc.sh` (`videocore.dma=1 vid
 - **host pad initialization** (22.10.2026, ruled out as the timeout cause): the Linux driver never programmed the three mux words that `FUN_80329a10` sets on cold start and when returning to small DMA/PIO mode. It now selects function 4 at `0x200318e0`, `0x200318f0`, `0x20031900`, preserving unrelated bits, with VC RUN low before bus initialization. The phone reported inherited `44444412 44444444 24442244`, already matching function 4 under the masks; the first DMA transfer still timed out. This excludes the omitted mux setup as the cause. Actual ARM execution of the firmware confirmed the masks and values, and its first 16-line DMA transfer has the same address/size/GO/count/request writes as Linux. Step printks between GO and request enable have been removed. The DMA timeout cause remains unconfirmed; the PIO fallback was verified on the phone
 - **software idle policy** (ruled out as a fix on the phone): forcing `SYSCONFIG=0x100c` during init and before DMA still produced first-piece timeout with IRQ 0. The driver again uses the firmware value `0x2015` at init. No speculative wake writes or additional gfx reads follow a timeout. Matching register programming in an ARM emulator does not prove clock transitions or DMA completion
 - `EClockSdram` (resource 4), requested by Symbian before DMA through `FUN_8032f9a8`, uses the software resource handler `power_resources FUN_800c8e88`: it updates the resource state and optional trace without directly writing a clock gate. It is not equivalent to the hardware clock resource `0x18` (`EHwClkRFBI`)
-- weston draws RGB565 itself (`gbm-format=rgb565`, the driver only copies rows instead of converting every pixel) and without a pixman shadow buffer (`pixman-shadow=false`, one 600 KB copy per frame less). the colour bar test pattern is off by default (`videocore.test_pattern=1`), `e6.fbtest` is gone from the daily bootargs
 
 - **RGB565**: vcdispman FUN_80345920/74/c8 map Symbian formats: `4` = res `0x2b` / buf `0x20008` / 32 bpp (default), `0x10` = `5` / `0x20005` / 24, `0x20` = `1` / `0x20004` / 16 (`videocore.rgb565=1`)
 - **partial push does not work**: the real VC ignores the BFMX write rects and always writes the data from the top of the resource (tried a 640 x h image + dst rect, and the whole frame + src = dst rect). Symbian never uses them either: it writes whole images and puts the dirty rect only into dispman ElementModified. a working partial push needs separate resources written whole (stripes)
@@ -93,7 +87,7 @@ The GL server in `vc-main` speaks the raspberry pi khronos rpc (KHRN, KHHN, KHAN
 ### GLES 2 for userspace (works on the phone since 19.10.2026)
 
 - `/dev/vc-khrn` (videocore.c): one ioctl moves a whole KHRN or DISP message, optional bulk pieces after it and one reply, served by the driver thread between frames. `VC_KHRN_IOC_DISPLAY` gives the dispman display. layout in `linux/vc-khrn/vc-khrn.h`
-- `linux/vc-khrn/`: `libvcgl.so` (EGL 1.4 + GLES 2, `libEGL.so.1` and `libGLESv2.so.2` are links to it), `khrntest` (the magenta square from userspace), `vctri` (a turning triangle). built by `build.sh` with the pc's clang against the alpine sysroot (`linux/initramfs/sysroot.sh`), `MOCK=1` checks every message against the vc-main handler arg counts and runs on the pc under qemu-arm
+- `linux/vc-khrn/`: `libvcgl.so` (EGL 1.4 + GLES 2, `libEGL.so.1` and `libGLESv2.so.2` are links to it), built by `build.sh` with the pc's clang against the alpine sysroot (`linux/initramfs/sysroot.sh`), `MOCK=1` checks every message against the vc-main handler arg counts
 - VC III GLES 2 rpc (khclient_vc3 + vc-main handlers): the client keeps the attrib state, every draw sends `{0x2076, mode, first, count}` or `{0x2074, mode, count, type, offset, ebo}` + 8 enables + per attrib `{size, type, normalized, stride, offset, buffer}` (enabled) or its current value. buffer data `0x203b {target, size, usage, -1}` + sub data `0x203c {target, offset, size, size}` + bulk, shader source `0x2064 {shader, count, workspace, 0}` + lengths + one bulk per string, uniforms `0x202f.. 0x2036`, vectors / matrices with the data in the message. answers that come as a bulk to the host (info logs, glGenBuffers, glReadPixels) are not done: names are given out by the client. textures: `0x2072` tex image without data + `0x2073` sub image rows + bulk (128 kb pieces), parameters `0x202d` / `0x202e`, bind `0x203a`
 - one config: RGB565, no depth / stencil. one buffer per window. the panel is command mode, so every swap ends with dispman ElementModified + submit
 
@@ -150,12 +144,12 @@ The cold path is required because Linux always boots the VC from scratch. After 
 
 ## Using it
 
-1. Build the kernel, initramfs and DTB with [`linux/kernel/build-vc.sh`](../linux/kernel/build-vc.sh):
+1. Build the kernel, initramfs and DTB with [`megabuild.sh`](../megabuild.sh):
    ```sh
-   KERN_BIN=/path/to/kern.bin linux/kernel/build-vc.sh
+   ./megabuild.sh
    ```
-   The script enables `CONFIG_SOC_RAPUYAMA_VIDEOCORE`, builds libvcgl and the alpine/weston userspace (cached in `work/rootfs-alpine`). It also extracts the VideoCore images from your ROM dump into the initramfs (`/lib/firmware/vc/`) with [`tools/vc_extract.py`](../tools/vc_extract.py). The firmware is Nokia's and is not in this repository.
-2. Boot `linux/kernel/build-vc/arch/arm/boot/Image` with `e6-vc-565.dtb` through `e6bfix.sis`.
+   The script enables `CONFIG_SOC_RAPUYAMA_VIDEOCORE`, builds libvcgl and the alpine userspace (cached in `work/megabuild/rootfs-alpine`). It also extracts the VideoCore images from your ROM dump into the initramfs (`/lib/firmware/vc/`) with [`tools/vc_extract.py`](../tools/vc_extract.py). The firmware is Nokia's and is not in this repository.
+2. Boot `out/<date>-build_<n>/Image` with `e6.dtb` through `e6bfix.sis`.
 3. Watch the result with `dmesg | grep -i videocore`. The interesting lines are:
    - `panel power-up: cold path`
    - `display up, 640x480`
@@ -183,20 +177,18 @@ Module parameters (`videocore.<name>=` on the kernel command line):
 
 ## How the sequence was obtained
 
-1. Ghidra decompilation of the display modules from `kern.bin` was used for the structure: [`driver-re.md`](driver-re.md) describes the pipeline.
-2. Static reading went wrong in places. Ghidra inverted a branch condition, and one state machine depends on what the panel answers. So the real Symbian code was run in a Unicorn harness: [`tools/vcemu/run_panel.py`](../tools/vcemu/run_panel.py).
-3. The harness does the following:
+1. Static reading of the display modules goes wrong: one state machine depends on what the panel answers. So the real Symbian code was run in a Unicorn harness: [`tools/vcemu/run_panel.py`](../tools/vcemu/run_panel.py).
+2. The harness does the following:
    - Loads every module's `.data` from the ROM headers.
    - Runs the static constructors.
    - Stubs the EKA2 kernel: DFCs, timers, physical RAM and the VCHI service open.
    - Answers DSPC requests with `{token, 0}` and DCS reads with the E6 panel's values.
    - Logs every message the stack would send to the VideoCore.
-4. `PANEL_0A=<hex>` sets the answer to the `0x0a` read. `00` gives [`symbian-display-sequence-cold.txt`](symbian-display-sequence-cold.txt), `9c` gives [`symbian-display-sequence-warm.txt`](symbian-display-sequence-warm.txt).
-5. Timer ticks in those logs are milliseconds.
+3. `PANEL_0A=<hex>` sets the answer to the `0x0a` read: `00` gives the cold path, `9c` the warm one.
+4. Timer ticks in its log are milliseconds.
 
 Lesson learned: the first capture answered `0x0a` with `9c` and therefore recorded the warm path. The resulting driver was "1:1" but still left the screen black. When you port the sequence, feed the emulator the values your real panel returns.
 
-[`linux/initramfs/vcprobe.c`](../linux/initramfs/vcprobe.c) is the userspace `/dev/mem` probe used before the kernel driver existed. It is still useful to poke the bus or single DSPC commands by hand.
 
 ## Next steps
 

@@ -83,12 +83,12 @@ We need the lines `VideoCore booted`, `panel status: ...`, `panel id .. .. ..` a
 
 - display: the panel config (`dspc_config()`, `VC_W`/`VC_H`) and the RUN gpio for the N8/E7 panel, from that phone's firmware, see [`porting-guide.md`](porting-guide.md) section 3
 - touch and (E7) keyboard: find the chips and their i2c addresses
-- the 240 s secure watchdog: the bridge's addresses for that firmware, see [`modem-reset-findings.md`](modem-reset-findings.md)
+- the 240 s secure watchdog: the bridge's addresses for that firmware (`arch/arm/mach-rapuyama/secure_wdt.c`)
 - optional live console: the N8 board has the bluetooth uart test pads J6354 / J6355 (1.8 V), see [`../linux/boot/README.md`](../linux/boot/README.md)
 
 ## Build from source
 
-The kernel is the normal E6 one (`linux/kernel/build-vc.sh`, see [`../linux/boot/README.md`](../linux/boot/README.md)), the loader `RB_DEFS=-DRB_IMAGE_BOOT ./build_app.sh e6bfix boot_app.cpp 0xe1000024` and `./build_app.sh e6logs ramread_app.cpp 0xe1000022` in `linux/stage0/symbian-loader`. The device trees:
+The kernel is the normal E6 one (`megabuild.sh`, see [`../linux/boot/README.md`](../linux/boot/README.md)), the loader `RB_DEFS=-DRB_IMAGE_BOOT ./build_app.sh e6bfix boot_app.cpp 0xe1000024` and `./build_app.sh e6logs ramread_app.cpp 0xe1000022` in `linux/stage0/symbian-loader`. The device trees:
 ```sh
 for v in n8-usb n8-vc e7-usb e7-vc; do
 	dtc -I dts -O dtb -i linux/boot -o $v.dtb linux/boot/$v.dts

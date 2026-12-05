@@ -1,0 +1,27 @@
+#!/bin/sh
+# the ISI trace (it holds numbers and message text): status | on | off | clear
+set -eu
+settings=${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/yamashell/settings.conf
+setting(){
+ mkdir -p "${settings%/*}"
+ touch "$settings"
+ grep -v '^modem_trace=' "$settings" > "$settings.new" || true
+ echo "modem_trace=$1" >> "$settings.new"
+ mv "$settings.new" "$settings"
+}
+case "${1:-status}" in
+ on) setting 1;echo 'ISI trace on from the next boot';;
+ off) setting 0;echo 'ISI trace off from the next boot; PAP/CHAP profiles then work';;
+ clear) rm -f /tmp/isasw.trace /tmp/isasw.trace.1 /tmp/isasw-*.trace;echo 'trace files deleted (a running modem keeps writing to the deleted file until reboot)';;
+ status)
+  if test -f "$settings" && grep -q '^modem_trace=0$' "$settings"; then echo 'setting: off';else echo 'setting: on (default)';fi
+  pid=$(cat /tmp/isasw.pid 2>/dev/null || true)
+  case "$pid" in
+   ''|*[!0-9]*) echo 'modem: not running';;
+   *) if tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -q '^ISI_TRACE=.'; then
+       file=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^ISI_TRACE=//p')
+       echo "modem: tracing to $file ($(wc -c < "$file" 2>/dev/null || echo 0) + $(wc -c < "$file.1" 2>/dev/null || echo 0) bytes in .1)"
+      else echo 'modem: not tracing';fi;;
+  esac;;
+ *) echo 'usage: modem-trace [status|on|off|clear]' >&2;exit 2;;
+esac

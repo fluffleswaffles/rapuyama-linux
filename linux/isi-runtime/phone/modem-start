@@ -14,11 +14,23 @@ elif test "$bells" != 0x00000004; then
 	echo "DSP not ready (doorbells $bells); modem not started, restart the phone to use it" >&2
 	exit 3
 fi
+shm=/sys/kernel/debug/rapuyama-shm/1f8b0000
+grep -q debugfs /proc/mounts || mount -t debugfs none /sys/kernel/debug 2>/dev/null || true
+if test -r "$shm" && od -An -tx4 -v -j $((0xfbe80)) -N $((0x138)) "$shm" | tr ' ' '\n' | grep -q '^80[01]'; then
+	echo 'modem handoff: an isasw thread was preempted inside the Karap irq dispatcher' >&2
+fi
 if test ! -r /etc/rapuyama/imei && test -c /dev/rapuyama-identity; then modem-import-identity;fi
 test -r /etc/rapuyama/imei || { echo 'missing private factory IMEI handoff' >&2; exit 1; }
 ifconfig phonet0 up
 insmod "$lib/sim_bridge.ko"
-ISI_DEVICE_IMEI_FILE=/etc/rapuyama/imei ISI_IDLE_MS=20 ISI_OS_TIMERS=1 ISI_SIM_DEVICE=/dev/rapuyama-sim ISI_TRACE=/tmp/isasw.trace RUNTIME="$lib/runtime" sh "$lib/modem-probe" live
+# the ISI trace holds numbers and message text and blocks PAP/CHAP: modem_trace=0 turns it off, a caller's ISI_TRACE wins
+settings=${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/yamashell/settings.conf
+if test -z "${ISI_TRACE+set}"; then
+	ISI_TRACE=/tmp/isasw.trace
+	if test -f "$settings" && grep -q '^modem_trace=0$' "$settings"; then ISI_TRACE=;fi
+fi
+if test -n "$ISI_TRACE"; then export ISI_TRACE;else unset ISI_TRACE;fi
+ISI_DEVICE_IMEI_FILE=/etc/rapuyama/imei ISI_IDLE_MS=20 ISI_OS_TIMERS=1 ISI_SIM_DEVICE=/dev/rapuyama-sim RUNTIME="$lib/runtime" sh "$lib/modem-probe" live
 for attempt in 1 2 3; do
 	test ! -e /tmp/isasw.exit || { cat /tmp/isasw.exit; exit 1; }
 	if test ! -r /tmp/isasw.pid; then sleep 1;continue;fi

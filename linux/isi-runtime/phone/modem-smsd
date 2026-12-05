@@ -1,0 +1,34 @@
+#!/bin/sh
+# keeps the SMS listener running while the runtime lives; sms-listener.pid stays through restarts, or a sender switches reception off
+set -u
+umask 077
+lib=${MODEM_LIB:-/usr/libexec/rapuyama-modem}
+state=${MODEM_STATE:-/run/rapuyama-modem}
+exited=${MODEM_EXIT_FILE:-/tmp/isasw.exit}
+log=${MODEM_RECEIVE_LOG:-/tmp/modem-receive.log}
+owner=${1:-}
+case "$owner" in ''|*[!0-9]*) echo 'usage: modem-smsd RUNTIME_PID' >&2;exit 2;;esac
+child=;delay=1
+finish(){
+ trap - 0 HUP INT TERM
+ if test -n "$child"; then kill "$child" 2>/dev/null;wait "$child" 2>/dev/null;fi
+ rm -f "$state/sms-listener.pid" "$state/smsd.pid"
+ exit 0
+}
+trap finish 0 HUP INT TERM
+alive(){ test ! -e "$exited" && kill -0 "$owner" 2>/dev/null; }
+echo "$$" > "$state/smsd.pid"
+while alive; do
+ read started rest < /proc/uptime;started=${started%.*}
+ PHONET_LOCAL_OBJECT=0xa7 "$lib/phonet-client" --sms-listen >> "$log" 2>&1 &
+ child=$!
+ sleep 2 & wait $!
+ if kill -0 "$child" 2>/dev/null; then echo "$child" > "$state/sms-listener.pid";fi
+ wait "$child";status=$?;child=
+ alive || break
+ read now rest < /proc/uptime;now=${now%.*}
+ if test $((now-started)) -ge 60; then delay=1;fi
+ echo "modem-smsd: listener exited with $status; restarting in ${delay}s" >> "$log"
+ sleep "$delay" & wait $!
+ delay=$((delay*2));test "$delay" -le 30 || delay=30
+done

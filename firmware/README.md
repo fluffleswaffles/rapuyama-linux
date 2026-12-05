@@ -8,5 +8,5 @@ unpacked core images are in work/
 
 The BCM2727B1 VideoCore boot images (loader A/B and the main image) are part
 of the kernel ROM (`unsigned_2727b1.dll`). `tools/vc_extract.py kern.bin outdir`
-extracts them. `linux/kernel/build-vc.sh` does this at build time, so they are
+extracts them. `megabuild.sh` does this at build time, so they are
 never committed.

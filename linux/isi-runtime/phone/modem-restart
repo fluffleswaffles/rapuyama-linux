@@ -1,0 +1,94 @@
+#!/bin/sh
+# a new runtime on the dsp that kept running: a modem-snapshot child if there is one, else the handoff image
+set -u
+umask 077
+lib=${LIB:-/usr/libexec/rapuyama-modem}
+state=/run/rapuyama-modem
+base=/tmp/isasw-base
+test "$(id -u)" = 0 || { echo 'run as root' >&2; exit 1; }
+test -f "$base/ready" || { echo 'no handoff image; restart the phone' >&2; exit 1; }
+bells=$("$lib/doorbells" 2>/dev/null || true)
+test -z "$bells" || test "$bells" = 0x00000004 || { echo "DSP not ready (doorbells $bells); restart the phone" >&2; exit 3; }
+send(){ PHONET_LOCAL_OBJECT=0xae "$lib/phonet-test" --send "$@" 2>/dev/null | tail -n 1; }
+registration(){ send c8 0000 | sed -n 's/.*res c8: 42 01 00 [0-9a-f][0-9a-f] 00 04 \([0-9a-f][0-9a-f]\) .*/\1/p'; }
+radio_off(){
+	send 15 010a00 > /dev/null
+	n=0
+	while test "$(registration)" != 08 && test "$n" -lt 20; do sleep 1;n=$((n+1));done
+	sleep 2
+}
+mkdir -p "$state"
+touch "$state/restarting"
+trap 'rm -f "$state/restarting"' 0
+old=
+if test -r /tmp/isasw.pid && test ! -e /tmp/isasw.exit && kill -0 "$(cat /tmp/isasw.pid)" 2>/dev/null; then old=1;fi
+child=$(cat /tmp/isasw-snap.pid 2>/dev/null || true)
+case "$child" in ''|*[!0-9]*) child=;; esac
+test -n "$child" && ! grep -q "^Name:.*runtime" "/proc/$child/status" 2>/dev/null && child=
+# a living runtime stops the dsp layers first, as they are in the frozen copy
+if test -n "$child" && test -n "$old"; then radio_off;fi
+rm -f /tmp/isasw-snap.pid
+modem-stop || echo 'modem-restart: modem-stop left something running' >&2
+n=0
+while test -d "$state/watcher" && test "$n" -lt 100; do sleep 0.1; n=$((n+1)); done
+n=0
+while test -n "$old" && test ! -e /tmp/isasw.exit && test "$n" -lt 30; do sleep 0.1;n=$((n+1));done
+count=$(($(cat "$state/restarts" 2>/dev/null || echo 0)+1))
+echo "$count" > "$state/restarts"
+for f in isasw.exit modem-startup.log; do test -e "/tmp/$f" && mv "/tmp/$f" "/tmp/$f.$count";done
+rm -f /tmp/isasw.pid
+if test -z "$child"; then
+	for p in $(pidof runtime); do kill -KILL "$p" 2>/dev/null;done
+	sleep 0.5
+	test -e /tmp/isasw.log && mv /tmp/isasw.log "/tmp/isasw.log.$count"
+	rm -f /tmp/isasw.trace.prev /tmp/isasw.trace.1.prev
+	for f in isasw.trace isasw.trace.1; do test -e "/tmp/$f" && mv "/tmp/$f" "/tmp/$f.prev";done
+else
+	echo "restart $count: snapshot $child woken" >> /tmp/isasw.log
+fi
+ifconfig phonet0 up
+grep -q '^sim_bridge ' /proc/modules || insmod "$lib/sim_bridge.ko"
+settings=${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/yamashell/settings.conf
+ISI_TRACE=/tmp/isasw.trace
+if test -f "$settings" && grep -q '^modem_trace=0$' "$settings"; then unset ISI_TRACE;else export ISI_TRACE;fi
+if test -n "$child"; then
+	if test -n "$old";then kill -USR2 "$child";else kill -HUP "$child";fi
+	echo "$child" > /tmp/isasw.pid
+	echo "restart $count: snapshot $child woken" > /tmp/modem-startup.log
+	setsid sh -c 'while kill -0 "$1" 2>/dev/null; do sleep 1;done; echo lost > /tmp/isasw.exit' sh "$child" < /dev/null > /dev/null 2>&1 &
+else
+	export ISI_RESTART=1 ISI_DEVICE_IMEI_FILE=/etc/rapuyama/imei ISI_IDLE_MS=20 ISI_OS_TIMERS=1 ISI_SIM_DEVICE=/dev/rapuyama-sim
+	nohup setsid sh -c '
+		"$@" &
+		child=$!
+		echo "$child" > /tmp/isasw.pid
+		wait "$child"
+		status=$?
+		echo "$status" > /tmp/isasw.exit
+		echo "runtime exited: $status"
+		exit "$status"
+	' sh "${RUNTIME:-$lib/runtime}" "$base" --mdi /dev/rapuyama-mdi --backend /dev/rapuyama-isi > /tmp/isasw.log 2>&1 &
+	echo "restart $count from $base" > /tmp/modem-startup.log
+fi
+started=
+for attempt in 1 2 3 4 5 6; do
+	sleep 1
+	test ! -e /tmp/isasw.exit || break
+	if test -r /tmp/isasw.pid && "$lib/phonet-test" --version e6 2>/dev/null | grep -q 'res e6: 42 f0 13 09 00'; then started=1;break;fi
+done
+test -n "$started" || { echo 'restarted runtime did not answer' >&2; cat /tmp/isasw.exit 2>/dev/null; exit 1; }
+# an rf cycle right after the start left the handoff image searching until the next one
+if test -z "$child"; then sleep 15;radio_off;fi
+send 15 010100 > /dev/null
+audio=/run/rapuyama-audio/state
+if test -f "$audio" && read aboot aowner aaddress aclean < "$audio" && test "$aclean" = 1 &&
+   test "$aboot" = "$(cat /proc/sys/kernel/random/boot_id)"; then
+	printf '%s %s %s 1\n' "$aboot" "$(cat /tmp/isasw.pid)" "$aaddress" > "$audio.new" && mv "$audio.new" "$audio"
+fi
+rm -f "$state/restarting"
+setsid modem-boot --attach < /dev/null > /dev/null 2>&1 &
+n=0
+while test "$n" -lt 20; do case "$(registration)" in 00|01) break;;esac;sleep 2;n=$((n+1));done
+if test "$n" -ge 20; then radio_off;send 15 010100 > /dev/null;fi
+from="handoff image";test -z "$child" || from="snapshot $child"
+echo "modem restarted ($count, $from)"

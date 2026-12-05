@@ -1,0 +1,78 @@
+#!/bin/sh
+# the isolated ISASW runtime on the live MDI rings: one probe, or "live" behind phonet0
+set -e
+base=/tmp/isasw-base
+d=$base
+if [ -f $base/ready ]; then
+	(cd $base && sha256sum -c manifest) || exit 1
+else
+	[ ! -e $base ] || { echo "incomplete base snapshot; refusing recapture"; exit 1; }
+	d=/tmp/isasw-base.new
+	[ ! -e $d ] || { echo "incomplete snapshot staging directory"; exit 1; }
+	mkdir -m 700 $d
+	shm=/sys/kernel/debug/rapuyama-shm
+	grep -q debugfs /proc/mounts || mount -t debugfs none /sys/kernel/debug
+	dd if=$shm/10480000 of=$d/c6200000.bin bs=4096 2>/dev/null
+	# the loaded image ends at c660be54, the rest of its last page is uninitialised dram
+	dd if=/dev/zero of=$d/c6200000.bin bs=1 seek=4243028 count=428 conv=notrunc 2>/dev/null
+	[ "$(sha256sum $d/c6200000.bin | cut -c1-64)" = 8b7a100162a2331f9475d95d46f7179b62efada589ac1e27edbad614737d7d56 ] || { echo "unsupported isasw code"; exit 1; }
+	# same private helper replacements as prepare.py
+	patch(){ printf "$2" | dd of=$d/c6200000.bin bs=1 seek=$1 conv=notrunc 2>/dev/null; }
+	patch 896658 '\160\107'
+	patch 896644 '\160\107'
+	patch 768032 '\160\107'
+	patch 768040 '\160\107'
+	patch 3829452 '\160\107'
+	patch 981896 '\160\107'
+	patch 981946 '\160\107'
+	patch 982008 '\160\107'
+	patch 982068 '\160\107'
+	patch 982130 '\160\107'
+	# empmIsaIf EPerformance/sleep notification belongs to Linux
+	patch 982272 '\000\040\160\107'
+	patch 3829220 '\023\000\240\343\036\377\057\341'
+	patch 3829412 '\036\377\057\341'
+	[ "$(sha256sum $d/c6200000.bin | cut -c1-64)" = 021bb37d0671e956ae0acdc68d83dee2dd390d39fbbb45e361a117e23945d00d ] || { echo "patch failed"; exit 1; }
+	dd if=$shm/1f8b0000 of=$d/c6800000.bin bs=4096 2>/dev/null
+	dd if=$shm/1ffe0000 of=$d/c6700000.bin bs=4096 count=8 2>/dev/null
+	# the preserved firmware must be in its idle task
+	[ "$(od -An -tx1 -j 111330 -N1 $d/c6800000.bin | tr -d ' ')" = 30 ] || { echo "isasw not idle"; exit 1; }
+	# Always retain the SIM prefix with the immutable first snapshot.
+	dd if=$shm/11525000 of=$d/c60f0000.bin bs=4096 count=1 2>/dev/null
+	[ "$(dd if=$d/c60f0000.bin bs=1 count=3400 2>/dev/null | sha256sum | cut -c1-64)" = 05eec01470324abdf24423bcb50bab3331a19624e5bcd5369a0c416ca304a805 ] || { echo "unsupported SIM patches"; exit 1; }
+	dd if=/dev/zero of=$d/c60f0000.bin bs=1 seek=3400 count=696 conv=notrunc 2>/dev/null
+	[ "$(wc -c < $d/c6800000.bin)" -eq 4509696 ] || { echo "bad RAM snapshot size"; exit 1; }
+	[ "$(wc -c < $d/c6700000.bin)" -eq 32768 ] || { echo "bad secure snapshot size"; exit 1; }
+	(cd $d && sha256sum c6200000.bin c6800000.bin c6700000.bin c60f0000.bin > manifest)
+	touch $d/ready
+	mv $d $base
+	d=$base
+fi
+runtime=${RUNTIME:-rapuyama-isi-runtime}
+if [ "$1" = sim ] || [ "$1" = sim-reset ] || [ "$1" = sim-cycle ]; then
+	mode=--sim-probe
+	[ "$1" != sim-reset ] || mode=--sim-reset
+	[ "$1" != sim-cycle ] || mode=--sim-cycle
+	exec $runtime $d $mode /dev/rapuyama-sim
+fi
+echo "doorbells $(devmem 0x20040280 32)"
+set +e
+if [ "$1" = live ]; then
+	# one long-lived runtime behind phonet0, so DSP buffer tags go back in their groups of three
+	[ ! -e /tmp/isasw.exit ] || { echo "previous runtime exit recorded; refusing automatic restart"; exit 1; }
+	nohup setsid sh -c '
+		"$@" &
+		child=$!
+		echo "$child" > /tmp/isasw.pid
+		wait "$child"
+		status=$?
+		echo "$status" > /tmp/isasw.exit
+		echo "runtime exited: $status"
+		exit "$status"
+	' sh "$runtime" "$d" --mdi /dev/rapuyama-mdi --backend /dev/rapuyama-isi > /tmp/isasw.log 2>&1 &
+	echo "runtime supervisor pid $!"
+	exit 0
+fi
+$runtime $d --mdi /dev/rapuyama-mdi --probe "${1:-7c:15}"
+echo "exit $? doorbells $(devmem 0x20040280 32)"
+grep mdi /proc/interrupts

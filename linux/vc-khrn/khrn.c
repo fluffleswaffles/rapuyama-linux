@@ -88,7 +88,10 @@ static void *swapper(void *unused){
 		fn=job;
 		arg=job_arg;
 		pthread_mutex_unlock(&job_lock);
-		if(fn(arg)){job_failed=1;}
+		if(fn(arg)){
+			if(!job_failed){fprintf(stderr, "khrn: swap failed, the next frame retries\n");}
+			job_failed=1;
+		}else{job_failed=0;}
 		pthread_mutex_lock(&job_lock);
 		job=NULL;
 		khrn_gate_open();
@@ -101,7 +104,6 @@ int khrn_async(int (*fn)(void *), void *arg){
 	pthread_t t;
 
 	khrn_gate();
-	if(job_failed){return -1;}
 	if(mode<0){
 		mode=!getenv("VCGL_SYNC") && !pthread_create(&t, NULL, swapper, NULL);
 		if(mode){pthread_detach(t);}

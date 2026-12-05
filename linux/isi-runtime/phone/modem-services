@@ -1,0 +1,52 @@
+#!/bin/sh
+# which service versions this firmware speaks, and whether the SIM is UICC 0x8c or legacy 0x09; read-only
+set -eu
+out=${1:-/tmp/modem-services}
+lib=${LIB:-/usr/libexec/rapuyama-modem}
+obj=0xad
+mkdir -p "$out"
+umask 077
+test ! -e /tmp/isasw.exit || { echo 'modem runtime has exited; cold boot first' >&2; exit 1; }
+read owner < /tmp/isasw.pid
+case "$owner" in ''|*[!0-9]*) echo 'no runtime owner' >&2; exit 1;; esac
+kill -0 "$owner" || { echo 'runtime owner is dead' >&2; exit 1; }
+: > "$out/summary"
+
+probe_version() {
+	res=$1 name=$2
+	raw=$out/version-$name.txt
+	if PHONET_LOCAL_OBJECT=$obj timeout 5 "$lib/phonet-test" --version "$res" > "$raw" 2>&1; then :; fi
+	if ! grep -Eq "res $res: [0-9a-f]{2} f0 1[34]" "$raw"; then
+		PHONET_LOCAL_OBJECT=$obj timeout 5 "$lib/phonet-test" --send "$res" f01200 > "$raw" 2>&1 || true
+	fi
+	if grep -Eq "res $res: [0-9a-f]{2} f0 13 [0-9a-f]{2} [0-9a-f]{2}" "$raw"; then
+		set -- $(sed -n "s/.*res $res: [0-9a-f][0-9a-f] f0 13 \([0-9a-f][0-9a-f]\) \([0-9a-f][0-9a-f]\).*/\1 \2/p" "$raw" | tail -1)
+		printf '%-8s resource=%s version=%d.%d\n' "$name" "$res" "$((0x$1))" "$((0x$2))" | tee -a "$out/summary"
+	elif grep -Eq "res $res: [0-9a-f]{2} f0 14" "$raw"; then
+		printf '%-8s resource=%s UNREACHABLE\n' "$name" "$res" | tee -a "$out/summary"
+	else
+		printf '%-8s resource=%s NO_REPLY\n' "$name" "$res" | tee -a "$out/summary"
+	fi
+}
+
+probe_version 06 SS
+probe_version c9 CALL
+probe_version 02 SMS
+probe_version 31 GPDS
+probe_version c8 NET
+probe_version c5 INFO
+probe_version 15 MTC
+probe_version e6 DSP
+probe_version 8c UICC
+probe_version 09 SIM_LEGACY
+
+# no UICC_APDU_REQ: the TSY powers the SIM off from the modem for it
+if grep -q '^UICC .*version=' "$out/summary"; then
+	raw=$out/uicc-apps.txt
+	PHONET_LOCAL_OBJECT=$obj timeout 15 /usr/bin/modem-sim apps > "$raw" 2>&1 || true
+	if grep -q '^application ' "$raw"; then
+		echo "uicc-apps $(head -1 "$raw")" | tee -a "$out/summary"
+	else
+		echo 'uicc-apps FAILED (see uicc-apps.txt)' | tee -a "$out/summary"
+	fi
+fi

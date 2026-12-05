@@ -49,6 +49,7 @@ while alive; do
 	fi
 	if test -n "$child"; then
 		wait "$child" 2>/dev/null
+		if test "$?" = 3; then child=; delay=10; continue; fi
 		child=
 		if test "$delay" -gt 0; then status "retry $delay"; pause "$delay"; fi
 		delay=$((delay < 30 ? delay * 2 : 60))

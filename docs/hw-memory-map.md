@@ -33,7 +33,7 @@ From the firmware MMU peripheral mapping table (core-bin file `0x13c2f9c`, ROM v
 | `c6070000` | `0xfffd0000` | 64K | exception vectors + thumb handler code |
 | `c6011000` | `0x08000000` | 4K | external memory bank config (CS0) |
 | `c6010000` | `0x09000000` | 4K | external memory bank config (CS1), almost the same as CS0 |
-| `c6020000` | **`0x20020000`** | 192K | **SoC peripheral bus** (spi, uart, dma, gpio, i2c, clock/power, usb), see `driver-re.md` |
+| `c6020000` | **`0x20020000`** | 192K | **SoC peripheral bus** (spi, uart, dma, gpio, i2c, clock/power, usb) |
 | `c6060000` | **`0x20400000`** | 16K | **interrupt controller** |
 | `c6012000`, `c60a0000`, `c60af000`, `c60a1000` | `0x20010000`, `0x20600000`, `0x20680000`, `0x20700000` | - | more mmio (NOT dram - ram ends at `0x20000000`) |
 
@@ -42,7 +42,7 @@ Low bytes in the firmware table (`0x101/0x901/0x308/0x503...`) = size/attributes
 table also has ROM pointers (`0x80003010`, `0x80003190`) -> page sub-tables `{off,0x11000}`.
 
 ## About `0xE0xxxxxx` (uart `0xe0410000` etc)
-**WRONG, see `driver-re.md` (13.10.2026)**: these are arm opcodes picked up by a raw word scan, and `0x8005ca30` is `BTrace::OutFiltered`. Kept below for history.
+**WRONG (13.10.2026)**: these are arm opcodes picked up by a raw word scan, and `0x8005ca30` is `BTrace::OutFiltered`. Kept below for history.
 
 These are not addresses but **HAL-encoded register ids** in driver config tables
 (`bc02_uart1.PDD` etc), passed to the ekern register access helper `0x8005ca30`.
@@ -100,7 +100,7 @@ Three watchdogs must be serviced after handoff:
 - PMIC watchdog over CBUS at **`0x20030700`**, device 1 hardware register **`0x17`**, reload **`0x30`** (48 s). Logical firmware register index is `0x13`.
 - Secure **PA_SWD command `0x1f`**, returning a **240 s** timeout. ISASW normally rearms at timeout minus 30 s. Linux services it through the preserved firmware context with **`e6.swd=1`**.
 
-`drivers/watchdog/rapuyama_wdt.c` handles the first two; `arch/arm/mach-rapuyama/secure_wdt.c` and `secure_wdt_call.S` handle PA_SWD. The secure watchdog was the missing source of the former 240-second resets, fixed on E6 hardware with kernel #196 on 22.10.2026 ([evidence and implementation](modem-reset-findings.md)). The old `0x30000000` watchdog suspicion was not the identified source.
+`drivers/watchdog/rapuyama_wdt.c` handles the first two; `arch/arm/mach-rapuyama/secure_wdt.c` and `secure_wdt_call.S` handle PA_SWD. The secure watchdog was the missing source of the former 240-second resets, fixed on E6 hardware with kernel #196 on 22.10.2026. The old `0x30000000` watchdog suspicion was not the identified source.
 
 ## History
 - v2 rebooted: wrong TTBR0 mask (16 KB instead of 8 KB with N=1) -> mapped a foreign phys address.

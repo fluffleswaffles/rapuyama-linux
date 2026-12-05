@@ -204,9 +204,15 @@ void isi_os_timer_attach(void){
 		const unsigned char *entry=(void *)(uintptr_t)(base+i*28);
 		if(entry[18]!=2){continue;}
 		if(entry[16]==29){stop(i);energy++;}
-		else if((i==212 && entry[16]==27) || (i==266 && entry[16]==38)){stop(i);watchdogs++;}
+		/* not job 212, the PA_SWD pet: ISASW re-arms it, swd_runtime.c answers it */
+		else if(i==266 && entry[16]==38){stop(i);watchdogs++;}
 	}
 	printf("os timers attached: copied=%u linux energy=%u watchdogs=%u\n",copied,energy,watchdogs);
+}
+
+void isi_os_timer_resume(uint64_t frozen){
+	for(unsigned i=0;i<279;i++){if(timers[i].active){timers[i].deadline+=frozen;}}
+	baseline+=frozen;sync_clock();
 }
 
 unsigned int isi_os_timer_wait(void){

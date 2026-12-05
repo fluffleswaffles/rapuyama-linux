@@ -19,6 +19,7 @@
 #include <sys/file.h>
 #include <alsa/asoundlib.h>
 #include "../yamashell/level.h"
+#include "../yamashell/config.h"
 
 #define RING 65280u
 #define PREFILL 19200u
@@ -236,6 +237,43 @@ static int audio_start(struct session *s)
 		return -1;
 	return 0;
 }
+
+static int speech_active(void);
+
+static int item01_after_stream(void)
+{
+	char text[8] = "";
+	const char *value = getenv("MODEM_MEDIA_ITEM01");
+	char *end;
+
+	if (value && *value)
+		snprintf(text, sizeof(text), "%s", value);
+	else if (!config_get("modem_media_item01", text, sizeof(text)))
+		return -1;
+	unsigned long item = strtoul(text, &end, 16);
+	if (strlen(text) != 2 || *end || item > 0xff)
+	{
+		fputs("modem_media_item01: two hex digits\n", stderr);
+		return -1;
+	}
+
+	if (speech_active())
+		return -2;
+	return (int)item;
+}
+static void restore_item01(struct session *s)
+{
+	int item = item01_after_stream();
+	if (item == -2)
+		puts("AUDIO_ITEM01 left to the call");
+	if (item < 0)
+		return;
+	unsigned char control[] = {0x14, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x03, 0x08, 0x01, 0x00, 0x00, (unsigned char)item, 0x00, 0x00};
+	if (audio_control(s, control, sizeof(control)))
+		fprintf(stderr, "audio item 01 = %02x refused after the stream\n", item);
+	else
+		printf("AUDIO_ITEM01 %02x after the stream\n", item);
+}
 static int cleanup(struct session *s)
 {
 	int failed = 0;
@@ -261,6 +299,8 @@ static int cleanup(struct session *s)
 			}
 		}
 	}
+	if (s->app)
+		restore_item01(s);
 	if (!failed && s->app)
 	{
 		unsigned char body[] = {4, (unsigned char)s->app, 0}, reply[256];
@@ -305,11 +345,32 @@ static int playback_active(struct source *in)
 	int r = snd_ctl_elem_read(in->ctl, in->active);
 	return r < 0 ? r : snd_ctl_elem_value_get_boolean(in->active, 0);
 }
+
+static int call_locked(void)
+{
+	const char *lock = getenv("MODEM_CALL_LOCK");
+	char path[512];
+	if (!lock || !*lock)
+		lock = "/tmp/isasw-call-lock";
+	if (access(lock, F_OK))
+		return 0;
+	snprintf(path, sizeof(path), "%s/pid", lock);
+	FILE *f = fopen(path, "r");
+	long pid = 0;
+	if (!f)
+		return 1;
+	int got = fscanf(f, "%ld", &pid) == 1;
+	fclose(f);
+	return !got || pid <= 1 || !kill((pid_t)pid, 0) || errno == EPERM;
+}
 static int speech_active(void)
 {
-	if (!access("/tmp/isasw-call-lock", F_OK))
+	if (call_locked())
 		return 1;
-	FILE *f = fopen("/run/rapuyama-modem/calls", "r");
+	const char *state_dir = getenv("MODEM_STATE");
+	char path[512];
+	snprintf(path, sizeof(path), "%s/calls", state_dir && *state_dir ? state_dir : "/run/rapuyama-modem");
+	FILE *f = fopen(path, "r");
 	unsigned long long stamp;
 	unsigned id;
 	int state, incoming, active = 0;

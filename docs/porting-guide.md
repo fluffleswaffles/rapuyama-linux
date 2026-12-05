@@ -14,7 +14,7 @@ other models as hypotheses until you have checked them on hardware.
 The approach needs three things.
 
 1. **Same CPU class: an ARM1176 (ARMv6K) application processor.** Check the MIDR from a live phone: on the E6 the `ptdump` tool reads `0x410fb764`. A v7 core (Cortex-A8/A9) means a different kernel config, see [`linux/kernel/README.md`](../linux/kernel/README.md).
-2. **The RapuYama SoC.** Its peripheral bus sits at `0x20020000..0x2004ffff`, with the interrupt controller at `0x20400000`. See [`hw-memory-map.md`](hw-memory-map.md) and [`driver-re.md`](driver-re.md). If the ROM's kernel extensions (`karap`, `egpio`, `power_resources`) touch the same pages, you are probably on the same SoC. `tools/kmod_scan.py` shows which module touches which page.
+2. **The RapuYama SoC.** Its peripheral bus sits at `0x20020000..0x2004ffff`, with the interrupt controller at `0x20400000`. See [`hw-memory-map.md`](hw-memory-map.md). If the ROM's kernel extensions (`karap`, `egpio`, `power_resources`) touch the same pages, you are probably on the same SoC.
 3. **A BCM2727 VideoCore behind the display**, for the display part. Check the ROM listing for `unsigned_2727b1.dll`, `vcdriver.dll`, `vchi.dll`, `vcdispman*.dll`, `dispcommanddrv.dll` and `display_chipset_drv_ive_bc.dll`, and the strings for `bcm2727b1`.
 
 ## 1. What you need
@@ -22,7 +22,7 @@ The approach needs three things.
 | What | Why | How we got it on the E6 |
 | --- | --- | --- |
 | The phone's firmware (core image) | Every address and constant below comes from it | Stock RM-609 firmware, unpacked with `tools/fpsx_extract.py`, walked with `tools/rom_walk.py` ([`rom-analysis.md`](rom-analysis.md)) |
-| `kern.bin`, the kernel ROM from `0x80000000` | Ghidra, the emulator, `vc_extract.py` | Cut out of the core image, see [`driver-re.md`](driver-re.md) |
+| `kern.bin`, the kernel ROM from `0x80000000` | Ghidra, the emulator, `vc_extract.py` | Cut out of the core image (`unsigned_2727b1.dll`, below) |
 | `ekern_exports.txt` | Function names for ekern calls | Generated from `eabi/ekernu.def` and placed next to `kern.bin` |
 | A way to run your own code on the phone | Probes and the Linux handoff | `driver/` SIS packages (`runblob.ldd`, `boot.exe`, `ptdump`) |
 | Observability | Seeing anything at all | RAM console first, then the USB gadget shell ([`linux/boot/README.md`](../linux/boot/README.md)) |
@@ -35,7 +35,7 @@ Port in this order. Each step gives you the observability for the next one.
 1. **Memory.** Find the physical RAM base and size from a live page-table dump (`ptdump`). On the E6 it is `0x10000000`, 256 MiB. Put it in your DTS `/memory` node, and set a fixed `PHYS_OFFSET` in the kernel config. Do not use `AUTO_ZRELADDR` ([why](../linux/boot/README.md)).
 2. **Handoff.** `tramp_boot.S` and the `runblob` loader are generic for EKA2 on ARM11. Only the chunk layout and the DTB address may need care.
 3. **RAM console.** Reserve a page at a fixed address (the E6 uses `0x1f000000`, `earlycon=ramcon,...`) and read it back from Symbian after a watchdog reset. This is how every early crash was debugged.
-4. **Interrupts and timer.** The controller is at `0x20400000` and the timer comes from the clock/power block `0x20033000`. These are SoC-level and probably identical. See the live checks in [`driver-re.md`](driver-re.md).
+4. **Interrupts and timer.** The controller is at `0x20400000` and the timer comes from the clock/power block `0x20033000`. These are SoC-level and probably identical.
 5. **Watchdog and PMIC.** These are board-level. A wrong CBUS write to the PMIC powers the phone off within about 2 seconds, which happened once. Take the PMIC access from your ROM's `karap`, byte for byte.
 6. **USB gadget shell.** MUSB is at `0x20038800`. Connect USB before the handoff, so Symbian leaves the block powered.
 
@@ -89,7 +89,7 @@ Boot your kernel with the driver and `videocore.debug=2`. Even if nothing shows,
 - the VCHI connect
 - the panel reads: `panel status: 0a=.. 0b=.. 0c=.. 0d=.. 0e=..` and `panel id .. .. ..`
 
-If the id is not `01 8b 79`, your panel is different, and the config and DCS sequences must come from your ROM (next step). `vcprobe` does the same from userspace through `/dev/mem`, which is handy for poking single DSPC commands by hand. Its source is `linux/initramfs/vcprobe.c`, and `build-vc.sh` puts it into the initramfs as `/usr/bin/vcprobe`. The probe and the driver must not drive the bus at the same time: boot the `build-vc` kernel with the plain `e6-usb.dtb` (no `videocore` node, so the driver does not probe), then run `vcprobe light /lib/firmware/vc ffffff i`.
+If the id is not `01 8b 79`, your panel is different, and the config and DCS sequences must come from your ROM (next step).
 
 ### 3.4 Capture your phone's Symbian sequence with the emulator
 
@@ -147,6 +147,6 @@ Mark every value as **live-checked** or **from the ROM only**, the same way the 
 
 ## Secure watchdog after handoff (E6, confirmed 22.10.2026)
 
-Feeding the SoC and PMIC watchdogs is insufficient on the E6: a third watchdog is serviced by the secure PA_SWD application, command `0x1f`, with a 240-second timeout. The E6 Linux bridge uses the preserved firmware context and rearms at timeout minus 30 seconds; enable it with `e6.swd=1`. Kernel #196 completed four successful calls through 648 seconds on hardware ([report and evidence](modem-reset-findings.md)).
+Feeding the SoC and PMIC watchdogs is insufficient on the E6: a third watchdog is serviced by the secure PA_SWD application, command `0x1f`, with a 240-second timeout. The E6 Linux bridge uses the preserved firmware context and rearms at timeout minus 30 seconds; enable it with `e6.swd=1`. Kernel #196 completed four successful calls through 648 seconds on hardware.
 
 The bridge checks `nokia,e6`, the ISAH handoff and firmware entry signatures. Its addresses, page tables, shared-buffer pool, protected-application header and borrowed task stack come from the captured E6 runtime. Resolve and validate those separately for another firmware or device before extending the bridge. The current E6 validation does not establish compatibility with other RapuYama phones.

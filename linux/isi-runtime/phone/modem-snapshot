@@ -1,0 +1,32 @@
+#!/bin/sh
+# a frozen copy of the running modem with the radio off, for modem-restart (pid in /tmp/isasw-snap.pid)
+set -u
+umask 077
+lib=${LIB:-/usr/libexec/rapuyama-modem}
+test "$(id -u)" = 0 || { echo 'run as root' >&2; exit 1; }
+read owner < /tmp/isasw.pid || exit 1
+test ! -e /tmp/isasw.exit && kill -0 "$owner" || { echo 'runtime not running' >&2; exit 1; }
+send(){ PHONET_LOCAL_OBJECT=0xaf "$lib/phonet-test" --send "$@" 2>/dev/null | tail -n 1; }
+registration(){ send c8 0000 | sed -n 's/.*res c8: 42 01 00 [0-9a-f][0-9a-f] 00 04 \([0-9a-f][0-9a-f]\) .*/\1/p'; }
+send c9 0df0011c040200 | grep -Eq 'res c9: 42 0e f0 01 08 04 02 01[[:space:]]*$' || { echo 'call active or no answer' >&2; exit 1; }
+old=$(cat /tmp/isasw-snap.pid 2>/dev/null || true)
+send 15 010a00 > /dev/null
+n=0
+while test "$(registration)" != 08; do
+	n=$((n+1));test "$n" -lt 20 || { send 15 010100 > /dev/null; echo 'radio did not go off' >&2; exit 1; }
+	sleep 1
+done
+sleep 2
+lines=$(wc -l < /tmp/isasw.log)
+kill -USR1 "$owner"
+child=
+for try in 1 2 3 4 5 6 7 8 9 10; do
+	sleep 0.3
+	child=$(tail -n +$((lines+1)) /tmp/isasw.log | sed -n 's/^snapshot: child \([0-9]*\) frozen$/\1/p' | tail -n 1)
+	test -n "$child" && break
+done
+send 15 010100 > /dev/null
+test -n "$child" || { echo 'runtime did not fork' >&2; exit 1; }
+echo "$child" > /tmp/isasw-snap.pid
+case "$old" in ''|*[!0-9]*) ;; *) test "$old" != "$child" && kill -KILL "$old" 2>/dev/null;; esac
+echo "snapshot $child taken after ${n}s radio off"

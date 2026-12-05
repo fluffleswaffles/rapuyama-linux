@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # alpine armhf headers + libs to build our own userspace (libEGL/libGLESv2
-# for the VC, khrntest) with the pc's clang against the phone's musl. same
+# for the VC) with the pc's clang against the phone's musl. same
 # static apk as alpine.sh, never goes into the initramfs. cached in
 # work/sysroot-alpine, delete it to rebuild
 # usage: sysroot.sh <out dir>

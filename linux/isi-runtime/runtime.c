@@ -27,6 +27,7 @@
 #include "trace_runtime.h"
 #include "os_timer_runtime.h"
 #include "identity_runtime.h"
+#include "swd_runtime.h"
 #include "devlock_runtime.h"
 #include "simlock_runtime.h"
 #include "gprs_diag.h"
@@ -91,8 +92,32 @@ static void sandbox(void){
 		BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ALLOW),
 		BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_KILL_PROCESS),
 		ALLOW(SYS_read),ALLOW(SYS_write),ALLOW(SYS_writev),ALLOW(SYS_close),ALLOW(SYS_exit),ALLOW(SYS_exit_group),ALLOW(SYS_rt_sigreturn),ALLOW(SYS_restart_syscall),ALLOW(SYS_setitimer),ALLOW(SYS_ioctl),ALLOW(SYS_poll),ALLOW(SYS_ppoll),
+		ALLOW(SYS_fork),
+		ALLOW(SYS_timer_create),
+#ifdef SYS_timer_settime
+		ALLOW(SYS_timer_settime),
+#endif
+#ifdef SYS_timer_settime32
+		ALLOW(SYS_timer_settime32),
+#endif
+#ifdef SYS_timer_settime64
+		ALLOW(SYS_timer_settime64),
+#endif
 #ifdef SYS_clock_gettime
 		ALLOW(SYS_clock_gettime),
+#endif
+		/* ~0u matches no call: rotation only with a trace */
+#ifdef SYS__llseek
+		ALLOW(isi_trace_active() ? SYS__llseek : ~0u),
+#endif
+#ifdef SYS_lseek
+		ALLOW(isi_trace_active() ? SYS_lseek : ~0u),
+#endif
+#ifdef SYS_ftruncate64
+		ALLOW(isi_trace_active() ? SYS_ftruncate64 : ~0u),
+#endif
+#ifdef SYS_ftruncate
+		ALLOW(isi_trace_active() ? SYS_ftruncate : ~0u),
 #endif
 #ifdef SYS_clock_gettime32
 		ALLOW(SYS_clock_gettime32),
@@ -107,8 +132,53 @@ static void sandbox(void){
 #undef ALLOW
 }
 
+/* an isasw thread preempted under Symbian resumes into karap's irq dispatcher (800b7d98): do its return */
+static unsigned karap_returns;
+static int karap_irq_return(ucontext_t *uc){
+	struct sigcontext *m=&uc->uc_mcontext;
+	if(m->arm_pc!=0x800b7d98 || (m->arm_sp&3) || !((m->arm_sp>=0xc6800000 && m->arm_sp<=0xc6c4d000-25*4) || (m->arm_sp>=0xc6f00000 && m->arm_sp<=0xc7100000-25*4))){return 0;}
+	const uint32_t *s=(const uint32_t *)m->arm_sp,*hi=s+4,*lo=s+14; /* lo = frame words 0..10, hi = 11..20 */
+	uint32_t spsr=lo[0],mode=spsr&0x1f;
+	if(karap_returns<8){
+		fprintf(stderr,"karap irq return %u: sp=%08lx r0=%08lx",karap_returns,m->arm_sp,m->arm_r0);
+		for(unsigned i=0;i<25;i++){fprintf(stderr," %08x",s[i]);}
+		fputc('\n',stderr);
+	}
+	if((mode!=0x13 && mode!=0x1b) || (s[3]&0x1f)!=0x13){return 0;}
+	*(volatile uint32_t *)0xc6060090=0;
+	m->arm_r0=hi[4];m->arm_r1=hi[5];m->arm_r2=hi[6];m->arm_r3=hi[7];
+	m->arm_r4=lo[5];m->arm_r5=lo[6];m->arm_r6=lo[7];m->arm_r7=lo[8];m->arm_r8=lo[9];m->arm_r9=lo[10];
+	m->arm_r10=hi[0];m->arm_fp=hi[1];m->arm_ip=hi[8];m->arm_pc=hi[9];
+	if(mode==0x1b){m->arm_lr=s[0];m->arm_sp+=25*4;}else{m->arm_lr=s[1];m->arm_sp=s[2];}
+	m->arm_cpsr=(m->arm_cpsr&~0xfe0ffc20u)|(spsr&0xfe0ffc20u);
+	karap_returns++;
+	return 1;
+}
+static uint32_t karap_seen[15];
+__attribute__((naked,target("arm"))) static void karap_resumed(void){
+	__asm__ volatile("push {r0}\n\tldr r0,=karap_seen+4\n\tstmia r0,{r1-r12}\n\tpop {r1}\n\tldr r0,=karap_seen\n\tstr r1,[r0]\n\tstr sp,[r0,#52]\n\tmrs r1,cpsr\n\tstr r1,[r0,#56]\n\tbx lr\n\t.ltorg");
+}
+static void karap_check(void){
+	static const uint32_t want[13]={0xa0,0xa1,0xa2,0xa3,0xa4,0xa5,0xa6,0xa7,0xa8,0xa9,0xaa,0xab,0xac};
+	if(memcmp(karap_seen,want,sizeof(want)) || karap_seen[13]!=0xc6f03f00+25*4 || !(karap_seen[14]&0x80000000) || *(volatile uint32_t *)0xc6060090){
+		fprintf(stderr,"FAIL karap irq return: r0=%08x r4=%08x r12=%08x sp=%08x cpsr=%08x\n",karap_seen[0],karap_seen[4],karap_seen[12],karap_seen[13],karap_seen[14]);_exit(1);
+	}
+	puts("PASS karap irq return: interrupted r0-r12, sp, flags and pc restored, nesting flag cleared");_exit(0);
+}
+static int karap_selftest(void){
+	uint32_t *s=(uint32_t *)0xc6f03f00,*hi=s+4,*lo=s+14;
+	memset(s,0x5a,25*4);
+	s[0]=(uint32_t)(uintptr_t)karap_check;s[3]=0x13;
+	lo[0]=0x8000001b;for(unsigned i=5;i<=10;i++){lo[i]=0xa0+i-1;}
+	hi[0]=0xaa;hi[1]=0xab;hi[4]=0xa0;hi[5]=0xa1;hi[6]=0xa2;hi[7]=0xa3;hi[8]=0xac;hi[9]=(uint32_t)(uintptr_t)karap_resumed;
+	*(volatile uint32_t *)0xc6060090=1;
+	__asm__ volatile("mov sp,%0\n\tbx %1"::"r"(s),"r"(0x800b7d98):"memory");
+	return 1;
+}
+
 static unsigned char signal_stack[32768] __attribute__((aligned(16)));
 static void failure(int sig,siginfo_t *info,void *context){
+	if(sig==SIGSEGV && karap_irq_return(context)){return;}
 	if(gprs_diag_enabled && isi_gprs_diag_fault(sig,context)){return;}
 	if(sig==SIGILL && isi_kasumi_fault(context)){return;}
 	if(sig==SIGSEGV && info->si_code==SEGV_ACCERR && isi_kasumi_watch_fault((uintptr_t)info->si_addr,context)){return;}
@@ -152,6 +222,36 @@ static void firmware_reset(uint32_t reason){
 	fprintf(stderr,"firmware reset requested: %08x\n",reason);
 	_exit(121);
 }
+static unsigned rlc_log_records;
+static void rlc_log(uint32_t rb,uint32_t level,const char *text){
+	if((uintptr_t)text<0xc6200000 || (uintptr_t)text>=0xc660bf00){return;}
+	if(!gprs_diag_enabled || rlc_log_records>=20000){return;}
+	struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);
+	char line[200];
+	int n=snprintf(line,sizeof(line),"RLCLOG t=%ld.%03ld rb=%u level=%u caller=%08x %.120s\n",(long)ts.tv_sec,ts.tv_nsec/1000000,
+		rb,level,(uint32_t)(uintptr_t)__builtin_return_address(0),text);
+	if(n>0 && n<(int)sizeof(line)){rlc_log_records++;if(write(2,line,n)<0){gprs_diag_enabled=0;}}
+}
+/* rrc's rlc pdu size comparison (c64e5bb4) keeps its snapshot through cell_pch: a cell update straight back to cell_dch re-established nothing while the network re-established rb5 */
+static void rlc_size_compare(uint8_t *out,const uint8_t *fresh,const uint8_t *old){
+	int (*dl)(const uint8_t *,const uint8_t *,uint32_t)=(void *)0xc64e5b1f,(*ul)(const uint8_t *,const uint8_t *,uint32_t)=(void *)0xc64e5ab7;
+	const uint8_t *ctx=(const uint8_t *)(uintptr_t)*(volatile uint32_t *)0xc688fccc;
+	int update=(uintptr_t)old==(uintptr_t)ctx+0xfd20 && ctx[0x4f]==3 && ctx[0x87a9]==0;
+	out[0]=0;
+	for(uint32_t rb=2;rb<=32;rb++){
+		uint32_t lch=rb*2;
+		const uint8_t *a=fresh+lch*16,*b=a+16;
+		int down=dl(old,fresh,lch) || dl(old,fresh,lch+1),up=ul(old,fresh,lch) || ul(old,fresh,lch+1);
+		if(!down && !up && update && rb>=5 && a[0] && a[1] && a[4]){
+			fprintf(stderr,"RRC: rb%u re-established at the cell update to CELL_DCH\n",rb);
+			down=up=1;
+		}
+		if(!down && !up){continue;}
+		out[1+out[0]*2]=rb;
+		out[2+out[0]*2]=(!a[12] && !b[12]) || (down && up) ? 0 : down ? 1 : 2;
+		out[0]++;
+	}
+}
 static void traps(void){
 	const uint32_t assertion[]={0xe51ff004,(uint32_t)(uintptr_t)firmware_assert};
 	const uint16_t reset[]={0x4b00,0x4718};
@@ -163,6 +263,13 @@ static void traps(void){
 	if(harq_pack_enabled && isi_harq_pack_hooks_install()){fprintf(stderr,"unsupported HARQ packing/allocation capture sites\n");exit(2);}
 	if(os_timer_test || os_timer_live){isi_os_timer_patches();}
 	if(isi_gprs_diag_attach(gprs_diag_enabled)){fprintf(stderr,"unsupported GPDS diagnostic sites\n");exit(2);}
+	static const unsigned char compare_head[]={0xf7,0xb5,0x82,0xb0,0x00,0x27,0x02,0x24};
+	if(memcmp((void *)0xc64e5bb4,compare_head,sizeof(compare_head)) || *(uint32_t *)0xc65870e8!=0xc688fccc){fprintf(stderr,"unsupported RLC size comparison site\n");exit(2);}
+	isi_thumb_redirect((void *)0xc64e5bb4,(uintptr_t)rlc_size_compare);
+	if(gprs_diag_enabled){
+		if(*(uint32_t *)0xc64c5aa4!=0x2900b570){fprintf(stderr,"unsupported RLC trace sink\n");exit(2);}
+		isi_thumb_redirect((void *)0xc64c5aa4,(uintptr_t)rlc_log);
+	}
 }
 static void image(const char *dir,uint32_t address,size_t size,int executable){
 	char path[512];snprintf(path,sizeof(path),"%s/%08x.bin",dir,address);
@@ -175,7 +282,7 @@ static void image(const char *dir,uint32_t address,size_t size,int executable){
 	if(n<0){perror("read");exit(1);}
 	if(off!=size){fprintf(stderr,"incomplete image: %s\n",path);exit(1);}
 	close(fd);
-	if(executable){if(address==0xc6200000){traps();if(isi_sim_active()){isi_sim_patches();}if(isi_identity_attach(secure_required)){fprintf(stderr,"unsupported identity reader\n");exit(2);}if(isi_devlock_attach(secure_required)){fprintf(stderr,"unsupported device-lock reader\n");exit(2);}if(isi_simlock_attach(secure_required)){fprintf(stderr,"unsupported SIM-lock checker\n");exit(2);}}__builtin___clear_cache((char *)address,(char *)(address+size));if(mprotect((void *)address,size,PROT_READ|PROT_EXEC)){perror("mprotect");exit(1);}}
+	if(executable){if(address==0xc6200000){traps();if(isi_sim_active()){isi_sim_patches();}if(isi_identity_attach(secure_required)){fprintf(stderr,"unsupported identity reader\n");exit(2);}if(isi_devlock_attach(secure_required)){fprintf(stderr,"unsupported device-lock reader\n");exit(2);}if(isi_simlock_attach(secure_required)){fprintf(stderr,"unsupported SIM-lock checker\n");exit(2);}if(isi_swd_attach()){fprintf(stderr,"unsupported PA_SWD wrapper\n");exit(2);}}__builtin___clear_cache((char *)address,(char *)(address+size));if(mprotect((void *)address,size,PROT_READ|PROT_EXEC)){perror("mprotect");exit(1);}}
 }
 
 static void ramdrives_private(void){
@@ -354,6 +461,49 @@ static unsigned forwarded;
 static int mdi_verbose;
 static uint32_t seen_tx,seen_event;
 static uint32_t published_sequence;
+/* ISI_RESTART=1: the DSP still returns the old runtime's buffers and tags, which must not reach the firmware */
+static int restart_mode;
+static struct timespec restart_started;
+static uint32_t lent[128],sent_buffers[128],pending_tags[6];
+static unsigned pending_count,tags_staged,stale_tags,stale_returns;
+static int set_take(uint32_t *set,uint32_t value){
+	for(unsigned i=0;i<128;i++){if(set[i]==value){set[i]=0;return 1;}}
+	return 0;
+}
+static void set_add(uint32_t *set,uint32_t value,const char *name){
+	static unsigned full;
+	for(unsigned i=0;i<128;i++){if(!set[i]){set[i]=value;return;}}
+	if(!full++){fprintf(stderr,"restart: %s set full\n",name);}
+}
+static int restart_rx(uint32_t descriptor[4]){
+	unsigned kind=descriptor[2]>>24;
+	if((kind&0x1e)==0x16){set_add(lent,descriptor[0],"lent tag");return 0;}
+	if(kind!=0x09 || !descriptor[3]){return 0;}
+	int last=set_take(sent_buffers,descriptor[3]),first=descriptor[1] && set_take(sent_buffers,descriptor[1]);
+	struct timespec now;clock_gettime(CLOCK_MONOTONIC,&now);
+	if(now.tv_sec-restart_started.tv_sec>30){return 0;}
+	if(last && (first || !descriptor[1])){return 0;}
+	if(!last && (!descriptor[1] || !first)){
+		if(!stale_returns++){fprintf(stderr,"restart: previous runtime's AP buffer returns dropped\n");}
+		return 1;
+	}
+	if(!last){descriptor[3]=descriptor[1];}
+	descriptor[1]=0;descriptor[2]=0x09020004;stale_returns++;
+	return 0;
+}
+static int restart_dealloc(uint32_t descriptor[4]){
+	if(!tags_staged){
+		uint32_t tags[3]={descriptor[0],descriptor[1],descriptor[3]};
+		for(unsigned i=0;i<3;i++){
+			if(set_take(lent,tags[i])){pending_tags[pending_count++]=tags[i];}
+			else if(!stale_tags++){fprintf(stderr,"restart: base image's DSP buffer tags not returned twice\n");}
+		}
+		tags_staged=1;
+	}
+	if(pending_count<3){tags_staged=0;return 1;}
+	descriptor[0]=pending_tags[0];descriptor[1]=pending_tags[1];descriptor[3]=pending_tags[2];
+	return 0;
+}
 static int harq_firmware_read(void *opaque,uint32_t address,void *out,size_t size){
 	(void)opaque;
 	if(!size || !((address>=0xc6200000 && address<0xc660c000 && size<=0xc660c000-address) ||
@@ -542,6 +692,7 @@ static int mdi_forward(void){
 
 		if(descriptor[2]>>24==6 && descriptor[3]+0x10000000-0x1f8b0000-0xf8000<0x6000){fprintf(stderr,"mdi publish into the PA_SWD stack blocked: %08x %08x %08x %08x\n",descriptor[0],descriptor[1],descriptor[2],descriptor[3]);return 1;}
 
+		if(restart_mode && descriptor[2]==0x19020007 && restart_dealloc(descriptor)){forwarded=(forwarded+1)&31;continue;}
 		if(descriptor[2]==0x19020007 && (!descriptor[0] || !descriptor[1] || !descriptor[3])){fprintf(stderr,"mdi dealloc with an empty tag blocked: %08x %08x %08x %08x\n",descriptor[0],descriptor[1],descriptor[2],descriptor[3]);return 1;}
 		if(descriptor[2]>>24==6){
 			uint64_t physical=(uint64_t)descriptor[3]+0x10000000;
@@ -604,6 +755,10 @@ static int mdi_forward(void){
 		if(n<0 && errno==EAGAIN){return 0;}
 		if(n!=sizeof(descriptor)){fprintf(stderr,"mdi publish failed: %d\n",errno);return 1;}
 		trace_descriptor(2,descriptor);
+		if(restart_mode && descriptor[2]>>24==6){set_add(sent_buffers,descriptor[3],"AP buffer");}
+		if(restart_mode && tags_staged){
+			pending_count-=3;memmove(pending_tags,pending_tags+3,pending_count*sizeof(*pending_tags));tags_staged=0;
+		}
 		published_sequence++;
 		if(mdi_verbose){printf("mdi tx %08x %08x %08x %08x\n",descriptor[0],descriptor[1],descriptor[2],descriptor[3]);}
 		forwarded=(forwarded+1)&31;
@@ -701,6 +856,7 @@ static int mdi_pump(void){
 		trace_descriptor(1,descriptor);
 		if(mdi_downlink(descriptor)){return 1;}
 		if(mdi_verbose || descriptor[0]==0x55555555){printf("mdi rx %08x %08x %08x %08x\n",descriptor[0],descriptor[1],descriptor[2],descriptor[3]);}
+		if(restart_mode && restart_rx(descriptor)){continue;}
 		unsigned producer=*dsp&31;
 		volatile uint32_t *slot=dsp+1+(producer&15)*4;
 		slot[0]=descriptor[0];slot[1]=descriptor[1];slot[2]=descriptor[2];slot[3]=descriptor[3];
@@ -728,6 +884,80 @@ static int drain(int backend){
 		else{printf("host rx");for(unsigned j=0;j<size && j<64;j++){printf(" %02x",reply[j]);}puts("");}
 		free_packet(reply);
 	}
+	return 0;
+}
+
+static volatile sig_atomic_t snapshot_request,snapshot_wake;
+static void snapshot_signal(int number,siginfo_t *info,void *context){(void)info;(void)context;if(number==SIGUSR1){snapshot_request=1;}else{snapshot_wake=number==SIGHUP ? 2 : 1;}}
+static void snapshot_signals(void){
+	/* SA_SIGINFO: musl returns from other handlers with sigreturn, which the sandbox kills */
+	struct sigaction action={.sa_sigaction=snapshot_signal,.sa_flags=SA_SIGINFO};sigemptyset(&action.sa_mask);
+	sigaction(SIGUSR1,&action,NULL);sigaction(SIGUSR2,&action,NULL);sigaction(SIGHUP,&action,NULL);
+}
+/* SIGHUP: a crash with the radio on left the dsp layers running; stop them as a radio off does */
+static void quiesce_drain(unsigned ms,uint32_t *tags,unsigned *count){
+	struct timespec start,now;clock_gettime(CLOCK_MONOTONIC,&start);
+	for(;;){
+		uint32_t d[4];
+		while(read(mdi,d,sizeof(d))==sizeof(d)){
+			trace_descriptor(1,d);
+			if(((d[2]>>24)&0x1e)==0x16 && *count<32){tags[(*count)++]=d[0];}
+		}
+		clock_gettime(CLOCK_MONOTONIC,&now);
+		long left=(long)ms-((now.tv_sec-start.tv_sec)*1000+(now.tv_nsec-start.tv_nsec)/1000000);
+		if(left<=0){return;}
+		struct pollfd wait={.fd=mdi,.events=POLLIN};poll(&wait,1,(int)left);
+	}
+}
+static void dsp_quiesce(void){
+	static const uint32_t stop[][4]={
+		{0x15007c12,0x1e000600,0x0400c000,0x0000030a},{0x15007c12,0x1e000600,0x0400c200,0x00000300},
+		{0xed007c12,0x3a000600,0x04002b00,0},{0xed007c12,0x3a000600,0x04002500,0},
+		{0xed007c12,0x3a000600,0x04002b00,0},{0xed007c12,0x3a000600,0x04001f00,0},
+		{0xf0007c12,0x03100400,0x04000300,0},{0xe6007c12,0x1e000600,0x0400f002,0x00000115},
+		{0x15007c12,0x1e000600,0x0400c200,0x00000400},{0x15007c12,0x1e000600,0x0400c000,0x0000040a},
+	};
+	uint32_t tags[32];unsigned count=0,sent=0;
+	for(unsigned i=0;i<sizeof(stop)/sizeof(stop[0]);i++){
+		for(unsigned tries=0;tries<200;tries++){
+			if(write(mdi,stop[i],sizeof(stop[i]))==sizeof(stop[i])){trace_descriptor(2,stop[i]);sent++;break;}
+			if(errno!=EAGAIN){break;}
+			quiesce_drain(1,tags,&count);
+		}
+		quiesce_drain(stop[i][2]==0x04002b00 ? 300 : 30,tags,&count);
+	}
+	quiesce_drain(500,tags,&count);
+	unsigned returned=0;
+	for(;count-returned>=3;returned+=3){
+		uint32_t back[4]={tags[returned],tags[returned+1],0x19020007,tags[returned+2]};
+		for(unsigned tries=0;tries<200 && write(mdi,back,sizeof(back))!=sizeof(back);tries++){poll(NULL,0,1);}
+		trace_descriptor(2,back);
+	}
+	while(returned<count && pending_count<6){pending_tags[pending_count++]=tags[returned++];}
+	printf("snapshot: dsp layers stopped for the copy (%u of 10 sent, %u buffers back)\n",sent,count);
+}
+
+static int snapshot(void){
+	struct timespec frozen,woken;clock_gettime(CLOCK_MONOTONIC,&frozen);
+	/* a runtime that was itself a woken copy still has the flag set */
+	snapshot_wake=0;
+	long child=syscall(SYS_fork);
+	if(child<0){fprintf(stderr,"snapshot: fork failed: %d\n",errno);return 0;}
+	if(child>0){printf("snapshot: child %ld frozen\n",child);return 0;}
+	while(!snapshot_wake){poll(NULL,0,-1);}
+	clock_gettime(CLOCK_MONOTONIC,&woken);
+	uint64_t delta=(uint64_t)(woken.tv_sec-frozen.tv_sec)*1000000+(woken.tv_nsec-frozen.tv_nsec)/1000;
+	if(os_timer_live){isi_os_timer_resume(delta);}
+	if(isi_sim_embedded()){isi_sim_resume(delta);}
+	/* the mdi file was bound to the parent's memory; the rings moved on while frozen */
+	uint32_t off=0,on=1;struct rapuyama_mdi_status status;
+	if(ioctl(mdi,RAPUYAMA_MDI_BUFFERS,&off) || ioctl(mdi,RAPUYAMA_MDI_BUFFERS,&on) || ioctl(mdi,RAPUYAMA_MDI_STATUS,&status)){fprintf(stderr,"snapshot: mdi rebind failed: %d\n",errno);return 1;}
+	memset(lent,0,sizeof(lent));memset(sent_buffers,0,sizeof(sent_buffers));pending_count=tags_staged=0;
+	if(snapshot_wake==2){dsp_quiesce();if(ioctl(mdi,RAPUYAMA_MDI_STATUS,&status)){return 1;}}
+	*(volatile uint32_t *)0xc601bce0=status.ap;*(volatile uint32_t *)0xc601bdf0=(status.dsp&0xffff0000)|(status.ap>>16);
+	forwarded=status.ap&31;seen_tx=status.tx_interrupts;seen_event=status.event_interrupts;
+	restart_mode=1;restart_started=woken;
+	printf("snapshot: resumed after %llu s; mdi ap=%08x dsp=%08x\n",(unsigned long long)(delta/1000000),status.ap,status.dsp);
 	return 0;
 }
 
@@ -765,6 +995,7 @@ static int live(int backend,int probe_dev,int probe_res){
 		if(drain(backend)){return 1;}
 		if(gprs_diag_enabled){isi_gprs_diag_report();}
 		alarm(0);
+		if(snapshot_request){snapshot_request=0;if(snapshot()){return 1;}}
 	}
 	struct rapuyama_mdi_status status;
 	if(ioctl(mdi,RAPUYAMA_MDI_STATUS,&status)){return 1;}
@@ -774,6 +1005,15 @@ static int live(int backend,int probe_dev,int probe_res){
 
 int main(int argc,char **argv){
 	if(isi_window_reserve()){perror("firmware address window");return 1;}
+	if(argc==3 && !strcmp(argv[1],"--trace-rotate-selftest")){
+		char path[256];snprintf(path,sizeof(path),"%s/t",argv[2]);
+		if(isi_trace_open(path)){perror("ISI trace");return 1;}
+		sandbox();
+		static uint8_t block[60000];const uint32_t descriptor[4]={1,2,3,4};
+		for(unsigned i=0;i<500 && isi_trace_active();i++){block[0]=(uint8_t)i;isi_trace_record(3,descriptor,block,sizeof(block));}
+		if(!isi_trace_active()){puts("FAIL the trace stopped");return 1;}
+		puts("PASS ISI trace rotation under the sandbox");return 0;
+	}
 	if(argc==2 && !strcmp(argv[1],"--fault-diagnostic-selftest")){
 		region(0xc65b8000,0x1000);region(0xc6800000,0x1000);
 		const unsigned char title[]={0xab,0x0f,0xbd,0x96,0xaf,0x2a,0xc2,0x71,0xd2,0x62,0x64,0xaf,0,0,0x1b,0};
@@ -783,6 +1023,10 @@ int main(int argc,char **argv){
 		if(!isi_secure_fault_decode(0xc62ef9fc,(uintptr_t)stack,0xc65b8400,&decoded) || decoded.caller!=stack[7] || !decoded.has_module || decoded.module!=0x1b){return 1;}
 		if(isi_secure_fault_decode(0xc62ef9fc,0,0,&decoded)){return 1;}
 		puts("PASS bounded secure-fault caller/module diagnostics; synthetic private memory only");return 0;
+	}
+	if(argc==2 && !strcmp(argv[1],"--karap-return-selftest")){
+		failure_handlers();region(0xc6060000,0x1000);region(0xc6f00000,0x4000);sandbox();
+		return karap_selftest();
 	}
 	if(argc==2 && !strcmp(argv[1],"--pdu-watch-selftest")){
 		// under the same seccomp filter and fault handler the live runtime uses
@@ -849,6 +1093,8 @@ int main(int argc,char **argv){
 		if(ioctl(mdi,RAPUYAMA_MDI_BUFFERS,&buffers) || ioctl(mdi,RAPUYAMA_MDI_STATUS,&status) || status.version!=2){perror("mdi setup");return 1;}
 		*(volatile uint32_t *)0xc601bce0=status.ap;*(volatile uint32_t *)0xc601bdf0=(status.dsp&0xffff0000)|(status.ap>>16);
 		forwarded=status.ap&31;seen_tx=status.tx_interrupts;seen_event=status.event_interrupts;
+		const char *restart=getenv("ISI_RESTART");
+		if(restart && !strcmp(restart,"1")){restart_mode=1;clock_gettime(CLOCK_MONOTONIC,&restart_started);puts("restart: base image on a running DSP; stale buffer returns and tags filtered");}
 		uint32_t initial[]={status.ap,status.dsp,status.tx_interrupts,status.event_interrupts};
 		isi_trace_record(4,initial,NULL,0);
 		printf("mdi status ap=%08x dsp=%08x\n",status.ap,status.dsp);
@@ -856,7 +1102,9 @@ int main(int argc,char **argv){
 	if(ramdrive_test){ramdrive_test_setup();}
 	if(isi_sim_embedded()){isi_sim_attach();}
 	if(os_timer_live){isi_os_timer_attach();}
-	if(link){sbif_attach();}
+	/* the SIM rx FIFO is drained by polling: keep the poll on time under data load */
+	if(link && setpriority(PRIO_PROCESS,0,-15)){perror("runtime priority");}
+	if(link){sbif_attach();snapshot_signals();}
 	sandbox();
 	if(identity_test){return isi_identity_selftest();}
 	if(ramdrive_test){return ramdrive_selftest();}

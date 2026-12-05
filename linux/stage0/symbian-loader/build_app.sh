@@ -8,20 +8,12 @@
 #   name: exactly 6 chars (the template resources are patched in place)
 #   uid:  app uid, the ldd gets uid + 1
 #
-#   ./build_app.sh e6boot boot_app.cpp    0xe1000020   -> out/e6boot.sis
-#   ./build_app.sh e6logs ramread_app.cpp 0xe1000022   -> out/e6logs.sis
-#   ./build_app.sh all                                  -> both
 #   RB_DEFS=-DRB_IMAGE_BOOT ./build_app.sh e6bfix boot_app.cpp 0xe1000024
 #     -> out/e6bfix.sis: boots E:\Image in place (no decompressor)
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 
-if [ "$1" = all ]; then
-	"$0" e6boot boot_app.cpp 0xe1000020
-	"$0" e6logs ramread_app.cpp 0xe1000022
-	exit 0
-fi
 [ $# -eq 3 ] || { sed -n 2,14p "$0"; exit 1; }
 NAME="$1"; SRC="$2"; UID3="$3"
 [ ${#NAME} -eq 6 ] || { echo "name must be 6 chars (template patching)"; exit 1; }

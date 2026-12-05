@@ -9,7 +9,7 @@ This accelerates composition. Applications such as foot still rasterize their ow
 Use the normal kernel build, with the E6 kernel ROM dump described in [porting-guide.md](porting-guide.md):
 
 ```sh
-KERN_BIN=/path/to/kern.bin ./linux/kernel/build-vc.sh
+./megabuild.sh
 ```
 
 The host needs `wayland-scanner`, Clang and the ARM binutils, in addition to the normal build dependencies. `sysroot.sh` installs the ARM Wayland, xkbcommon, FreeType, libpng and libjpeg development packages in the cross-compilation sysroot. The runtime libraries already belong to the Weston rootfs.
@@ -56,7 +56,7 @@ Flips follow the panel's 60 Hz tearing effect signal. With Symbian's 20 MHz pane
 
 ## Client rendering on the VC
 
-Wayland clients can draw on the VC (26.10.2026): `vcwl`, a plain xdg-shell client using `wl_egl_window` and libvcgl, runs full window at 60 FPS through yamashell with no pixels crossing the bus (`wl_shm` clients need ~90 ms per full window upload).
+Wayland clients can draw on the VC: an xdg-shell client using `wl_egl_window` and libvcgl runs full window at 60 FPS through yamashell with no pixels crossing the bus (`wl_shm` clients need ~90 ms per full window upload).
 
 - protocol `e6_vc_image` (`linux/vc-khrn/protocol/e6-vc-image.xml`): `create_buffer(wl_buffer, id0, id1, width, height, format)` wraps a VC global image
 - libvcgl on a `wl_display` (`eglGetDisplay`, `eglGetPlatformDisplay(EXT)`, `eglCreatePlatformWindowSurface(EXT)`): a window is three global images (RGB565, GLES2 render + texture usage), each with a wrapped surface. `eglSwapBuffers` flushes without waiting (`0x400c`), paces itself with the previous frame callback, makes the next free image current on the VC, then attaches and commits. The VC server handles one message after the other and spins inside a flush until the frame is drawn, so the compositor's later draws always see the finished frame. Its events use a private queue
@@ -75,8 +75,6 @@ alacritty 0.17 (Alpine package, `renderer = "gles2"`, `/etc/alacritty/alacritty.
 - shader strings with explicit lengths get a NUL appended (the VC drops the last byte of each string), `GL_SRC1_*` blend factors are ignored, VAOs are emulated, `eglGetProcAddress` looks in libvcgl itself (alacritty loads libEGL `RTLD_LOCAL`)
 
 The swap ends on a thread of its own (the flush wait, the dispman calls of the compositor's window), the application continues until it needs the VC again. Per frame with a full screen of changing text: ~70 ms before, ~29 ms (~34 FPS) after. What is left is VC work (~15 ms for the client and the compositor frame together, one after the other) and the compositor's swap (dispman update, ~5 ms). `VCGL_PROFILE=1` prints the swap stages and the variants made; `VCGL_SYNC=1` (the swap in the caller), `VCGL_FLUSH_WAIT=1` (clients wait for their frame) and `VCGL_DISP_REPLY=1` (dispman answers) bring the old behaviour back for comparison.
-
-The underlying proof was `vcimg`: a VC global image drawn into by one GL context and sampled as a texture by another (61.6 FPS with a redraw every frame).
 
 | Message | Arguments | Reply |
 | --- | --- | --- |

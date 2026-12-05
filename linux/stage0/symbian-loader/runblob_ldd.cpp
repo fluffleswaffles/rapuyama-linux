@@ -156,11 +156,23 @@ static void SafeCopy(volatile TUint32* aDst, TUint32 aSrc, TInt aBytes){
 		for(TInt i=0; i<n/4; ++i){aDst[o/4+i]=tmp[i];}
 	}
 }
+// an isasw thread frozen inside a karap call crashes the linux runtime; read through isasw's va so the aliasing d-cache gives the live words
+const TUint32 KIsaStackLo=0xc68fbe80, KIsaStackHi=0xc68fbfb8;
+const TInt KIsaWaitMs=500;
+static TBool IsaInKarap(){
+	TUint32 w[(KIsaStackHi-KIsaStackLo)/4];
+	if(Kern::SafeRead((const TAny*)KIsaStackLo, w, sizeof(w))){return EFalse;}
+	for(TUint i=0; i<sizeof(w)/4; ++i){if(w[i]>=0x80000000u && w[i]<0x80200000u){return ETrue;}}
+	return EFalse;
+}
+
 // layout (words): 0 magic, 1 version, 2 ttbr0, 3 ttbr1, 4 ttbcr, 5 dacr,
 // 6 contextidr, 7 sctlr, 8 prrr, 9 nmrr, 0x10.. cb[0..5], 0x18 isasw obj ptr,
 // 0x20..0x5f isasw obj (0x100 b), 0x60..0x9f sisa obj c800a6e0 (0x100 b),
 // 0xa0 superpage, 0xa1 imachinedata, 0xb0..0xef imachinedata (0x100 b),
-// 0xf0..0xf7 pa of cb[0..5] + obj, 0x400.. (byte 0x1000) the 16 kb kernel L1
+// 0xf0..0xf7 pa of cb[0..5] + obj, 0xf8 'IWAI', 0xf9 ms waited for the isasw
+// thread to leave karap, 0xfa 1 = it was still inside at the jump,
+// 0x400.. (byte 0x1000) the 16 kb kernel L1
 static void SaveIsaHandoff(volatile TUint32* h){
 	TUint32 v;
 	asm volatile("mrc p15,0,%0,c2,c0,0":"=r"(v)); h[2]=v;
@@ -697,9 +709,21 @@ TInt DRunBlobChan::Request(TInt aFunction, TAny* a1, TAny* a2){
 #endif
 
 		// last things while the c6 window is still mapped. irqs off so no symbian
-		// code runs after this (the bt stack would gate the uart again)
-		NKern::DisableAllInterrupts();
+		// code runs after this (the bt stack would gate the uart again).
+		TInt waited=0;
+		TInt irq=NKern::DisableAllInterrupts();
+		while(IsaInKarap() && waited<KIsaWaitMs){
+			NKern::RestoreInterrupts(irq);
+			Kern::NanoWait(1000000);
+			++waited;
+			irq=NKern::DisableAllInterrupts();
+		}
+		(void)irq;
 		if(hc){
+			volatile TUint32* h=(volatile TUint32*)hc->LinearAddress();
+			h[0xf9]=(TUint32)waited;
+			h[0xfa]=IsaInKarap() ? 1 : 0;
+			h[0xf8]=0x49574149; // 'IWAI'
 			SaveIsaHandoff((volatile TUint32*)hc->LinearAddress());
 			WriteCalib((volatile TUint32*)hc->LinearAddress());
 			SaveDspSnap((volatile TUint32*)(hc->LinearAddress()+(KDspSnapPhys-KIsaHandoffPhys)),

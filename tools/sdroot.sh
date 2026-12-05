@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # sd card rootfs for e6.root=/dev/mmcblk0p2: the same userspace the
-# initramfs has (alpine + everything build-vc.sh adds), but unpruned.
-# needs a finished build-vc.sh (it reads build-vc/initramfs.list).
+# initramfs has (alpine + everything megabuild.sh adds), but unpruned.
+# needs a finished megabuild.sh (it reads work/megabuild/initramfs.list).
 #   sdroot.sh /dev/sdX   WIPES the whole card: p1 fat32 for symbian, p2 btrfs "e6root"
 #   sdroot.sh <dir>      fills an already mounted btrfs (or any dir)
 # symbian has to mount p1: a card it can't mount gets its power cut, and
@@ -10,13 +10,13 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TOP="$HERE/.."
-LIST="$TOP/linux/kernel/build-vc/initramfs.list"
+LIST="$TOP/work/megabuild/initramfs.list"
 ROOTFS="$TOP/work/rootfs-sd"
 FAT_SIZE=2GiB
 SWAP_SIZE=1GiB
 T="${1:?usage: sdroot.sh /dev/sdX | <dir>}"
 
-[ -f "$LIST" ] || { echo "no $LIST, run linux/kernel/build-vc.sh first"; exit 1; }
+[ -f "$LIST" ] || { echo "no $LIST, run megabuild.sh first"; exit 1; }
 SUDO=
 [ "$(id -u)" = 0 ] || SUDO=sudo
 
@@ -53,7 +53,7 @@ if [ -b "$T" ]; then
 fi
 
 tar -C "$ROOTFS" --owner=0 --group=0 -cf - . | $SUDO tar -C "$MNT" -xpf -
-# what build-vc.sh puts on top of alpine: our busybox, /init, firmware, libvcgl ...
+# what megabuild.sh puts on top of alpine: our busybox, /init, firmware, libvcgl ...
 # the list has no trailing newline
 while read -r kind dst a b _ || [ -n "$kind" ]; do
 	case "$kind" in

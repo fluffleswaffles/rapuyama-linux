@@ -1,0 +1,143 @@
+#!/bin/sh
+# recovers a dead modem (rf off/on, then a restart) and saves captures to the memory card
+set -u
+umask 077
+owner=${1:?usage: modem-health OWNER_PID [--capture REASON]}
+case "$owner" in ''|*[!0-9]*) exit 2;; esac
+lib=${LIB:-/usr/libexec/rapuyama-modem}
+state=${MODEM_STATE:-/run/rapuyama-modem}
+settings=${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/yamashell/settings.conf
+grace=${MODEM_HEALTH_GRACE:-180}
+period=${MODEM_HEALTH_PERIOD:-10}
+retry=${MODEM_HEALTH_RETRY:-120}
+rfoff=${MODEM_HEALTH_RFOFF:-10}
+card=${MODEM_HEALTH_CARD:-/dev/mmcblk0p1}
+mnt=/run/rapuyama-card
+tmp=${MODEM_TMP:-/tmp}
+spool="$tmp/modem-captures"
+boot=$(cut -c1-8 /proc/sys/kernel/random/boot_id 2>/dev/null || echo boot)
+send(){ PHONET_LOCAL_OBJECT=0xac "$lib/phonet-test" --send "$@" 2>/dev/null | tail -n 1; }
+status(){ printf '%s\n' "$*" > "$state/health.new" && mv "$state/health.new" "$state/health"; }
+log(){ printf '%s %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" >> "$tmp/modem-health.log"; }
+alive(){ test ! -e "$tmp/isasw.exit" && kill -0 "$owner" 2>/dev/null; }
+now(){ read up rest < /proc/uptime; echo "${up%.*}"; }
+irq(){ awk -v n="$1" '$NF==n {s+=$2} END{print s+0}' /proc/interrupts; }
+# 00 home, 01 roaming, 08 rf off; anything else is not registered
+registration(){ send c8 0000 | sed -n 's/.*res c8: 42 01 00 [0-9a-f][0-9a-f] 00 04 \([0-9a-f][0-9a-f]\) .*/\1/p'; }
+# an unanswered query is not a call: a dead modem answers nothing
+in_call(){ reply=$(send c9 0df0011c040200); test -n "$reply" && ! printf '%s\n' "$reply" | grep -Eq 'res c9: 42 0e f0 01 08 04 02 01[[:space:]]*$'; }
+mtc_state(){ send 15 020000 | sed -n 's/.*res 15: 42 65 \([0-9a-f][0-9a-f]\) .*/\1/p'; }
+setting(){ sed -n "s/^$1=//p" "$settings" 2>/dev/null | head -n 1; }
+
+memory(){
+	grep ' rw-p 00000000 00:00 0 ' "/proc/$owner/maps" 2>/dev/null | while read range rest; do
+		a=${range%-*};e=${range#*-}
+		dd if="/proc/$owner/mem" bs=4096 skip=$((0x$a/4096)) count=$(((0x$e-0x$a)/4096)) 2>/dev/null | gzip -1 > "$1/$a.gz"
+	done
+	gzip -1 < /sys/kernel/debug/rapuyama-shm/1f8b0000 > "$1/phys1f8b0000.gz" 2>/dev/null
+}
+
+capture(){
+	dir=$spool/$boot-$(now)-$1
+	mkdir -p "$dir"
+	{ cat /proc/uptime; echo "reason $1"; echo "boot $boot"; cat "$state/signal" "$state/status" "$state/data" 2>/dev/null; } > "$dir/info"
+	cat /proc/interrupts > "$dir/interrupts"
+	for f in gpio regulator/regulator_summary clk/clk_summary; do cat "/sys/kernel/debug/$f" > "$dir/${f##*/}" 2>/dev/null; done
+	cat /sys/class/power_supply/*/uevent > "$dir/power" 2>/dev/null
+	ps > "$dir/ps"
+	dmesg > "$dir/dmesg" 2>/dev/null
+	for f in "$tmp/isasw.log" "$tmp/isasw.exit" "$tmp/modem-startup.log" "$tmp/modem-data.log" "$tmp/modem-health.log" "$state/data.log"; do
+		test -r "$f" && cp "$f" "$dir/"
+	done
+	if alive; then
+		{ send c8 0000; send c8 3600; send c8 0b000200000000; send 15 020000; } > "$dir/isi" 2>&1
+		memory "$dir"
+	fi
+	for f in "$tmp/isasw.trace" "$tmp/isasw.trace.1"; do
+		test -s "$f" && tail -c 6291456 "$f" | gzip -1 > "$dir/${f##*/}.gz"
+	done
+	persist
+}
+
+persist(){
+	test -b "$card" || return 0
+	mkdir -p "$mnt"
+	mount -t vfat -o rw,sync,noatime "$card" "$mnt" 2>/dev/null || return 0
+	mkdir -p "$mnt/modem-captures"
+	for d in "$spool"/*; do
+		test -d "$d" || continue
+		tar cf "$mnt/modem-captures/${d##*/}.tar" -C "$spool" "${d##*/}" 2>/dev/null && rm -rf "$d"
+	done
+	sync
+	umount "$mnt"
+}
+
+rf_cycle(){
+	log "rf cycle: off"
+	ours=1
+	send 15 010a00 >> "$tmp/modem-health.log"
+	sleep "$rfoff"
+	log "rf cycle: on"
+	send 15 010100 >> "$tmp/modem-health.log"
+}
+
+if test "${2:-}" = --capture; then capture "${3:-manual}";exit 0;fi
+# a new runtime replaces this one and its modem-boot, so it must not run as their child
+restart(){
+	count=$(cat "$state/restarts" 2>/dev/null || echo 0)
+	test "$count" -lt "${MODEM_HEALTH_RESTARTS:-5}" || { log "restart limit reached ($count)"; status "failed, restart the phone"; return 1; }
+	log "modem-restart (restart $((count+1)))"
+	setsid modem-restart < /dev/null >> "$tmp/modem-health.log" 2>&1 &
+}
+# modem-boot stops this when the runtime exits: the capture must still happen then
+finish(){
+	trap - 0 HUP INT TERM
+	alive && exit 0
+	test -e "$state/restarting" && exit 0
+	log "owner $owner gone"
+	status dead
+	capture runtime-exit
+	restart
+	exit 0
+}
+trap finish 0 HUP INT TERM
+good=$(now) since=$(now) ever=0 ours=0 cycles=0 next=0 rx=$(irq rapuyama-mdi-rx) stalled=0
+status watching
+log "watching owner $owner, grace ${grace}s"
+while alive; do
+	sleep "$period"
+	test "$(setting modem_health)" = 0 && { status off; continue; }
+	t=$(now)
+	rx2=$(irq rapuyama-mdi-rx)
+	if test "$rx2" = "$rx"; then stalled=$((stalled+period));else stalled=0;fi
+	rx=$rx2
+	test "$stalled" -ge 120 && test "$stalled" -lt $((120+period)) && { log "dsp quiet for ${stalled}s"; capture dsp-quiet; }
+	r=$(registration)
+	case "$r" in 00|01) ;; *) good=$t;;esac
+	case "$r" in
+	00|01) since=$t;ever=1;ours=0;cycles=0;next=0;status ok
+		test "$t" -ge $((good+1800)) && test "$(cat "$state/restarts" 2>/dev/null || echo 0)" != 0 && { echo 0 > "$state/restarts";good=$t; }
+		snap=$(cat "$tmp/isasw-snap.pid" 2>/dev/null || true)
+		if ! { test -n "$snap" && kill -0 "$snap" 2>/dev/null; } && test "$(setting modem_snapshot)" != 0 && ! in_call; then
+			log "$(modem-snapshot 2>&1)"
+		fi
+		continue;;
+	08) if test "$(mtc_state)" = 0a; then
+		if test "$ours" = 1; then log "rf still off after a cycle; on again"; send 15 010100 >> "$tmp/modem-health.log";fi
+		since=$t;stalled=0;status "rf off";continue
+	fi;;
+	esac
+	test "$ever" = 1 || test "$(cat "$state/restarts" 2>/dev/null || echo 0)" != 0 || { status "not registered yet ($r)"; continue; }
+	down=$((t-since))
+	test "$down" -ge "$grace" || { status "unregistered ${down}s ($r)"; continue; }
+	test "$t" -ge "$next" || continue
+	if in_call; then status "unregistered ${down}s, call active";continue;fi
+	log "no service for ${down}s (state ${r:-none}), cycle $((cycles+1))"
+	status "recovering ($r)"
+	capture "noserv-$r"
+	cycles=$((cycles+1))
+	if test "$cycles" -ge 3 && restart; then status restarting; exit 0;fi
+	rf_cycle
+	next=$((t+(cycles<3 ? retry : 15*retry)))
+done
+finish

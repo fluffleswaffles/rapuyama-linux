@@ -1,8 +1,16 @@
 #!/bin/sh
 
 set -eu
-test "$#" = 2 || { echo 'usage: modem-sms +RECIPIENT "text" (up to ten SMS parts)' >&2; exit 2; }
-test ! -e /tmp/isasw.exit
-read pid < /tmp/isasw.pid
+test "$#" = 2 || { echo 'usage: modem-sms NUMBER "text" (up to ten SMS parts; MODEM_SMS_TYPE=hh for a number without +)' >&2; exit 2; }
+test ! -e "${MODEM_EXIT_FILE:-/tmp/isasw.exit}"
+read pid < "${MODEM_RUNTIME_PID:-/tmp/isasw.pid}"
 kill -0 "$pid"
-exec /usr/libexec/rapuyama-modem/phonet-client --sms-text "$1" "$2"
+lib=${MODEM_LIB:-/usr/libexec/rapuyama-modem}
+# after the handoff the modem's parameter set can hold no service centre: sms-submit names one itself
+settings=${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/yamashell/settings.conf
+if test -z "${MODEM_SMSC:-}" && test -f "$settings"; then
+	MODEM_SMSC=$(sed -n 's/^modem_smsc=//p' "$settings" | tail -n 1)
+fi
+if test -n "${MODEM_SMSC:-}"; then export MODEM_SMSC;fi
+test -x "$lib/sms-submit" || { echo "modem-sms: $lib/sms-submit is not installed" >&2; exit 1; }
+exec "$lib/sms-submit" "$1" "$2"
