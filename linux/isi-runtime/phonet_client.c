@@ -748,6 +748,55 @@ static int selftest(const char *which)
 }
 
 #ifndef ISI_TEST
+static int listen_resource(const char *arg, const char *wait, const char *hex)
+{
+	uint8_t message[ISI_FRAME_MAX], frame[ISI_FRAME_MAX], device, object, from, resource;
+	struct isi_client c;
+	char *end;
+	unsigned long value = strtoul(arg, &end, 16);
+	long seconds;
+	int size = 0;
+
+	if (!*arg || *end || !value || value > 0xff)
+		return 2;
+	resource = value;
+	seconds = strtol(wait, &end, 10);
+	if (!*wait || *end || seconds < 1 || seconds > 3600)
+		return 2;
+	if (hex && (size = isi_unhex(message, sizeof(message), hex)) < 1)
+		return 2;
+	if (open_client(&c, 0xa2))
+		return 1;
+	if (isi_subscribe(&c, &resource, 1)) {
+		perror("subscription");
+		isi_close(&c);
+		return 1;
+	}
+	if (size && isi_send(&c, resource, TID, message, size)) {
+		perror("send");
+		isi_close(&c);
+		return 1;
+	}
+	int64_t deadline = milliseconds() + seconds * 1000;
+
+	while (!stopped && milliseconds() < deadline) {
+		ssize_t got = next_frame(&c, &device, &object, &from, frame,
+					 sizeof(frame), 1000);
+
+		if (got < 0) {
+			if (errno == ETIMEDOUT || errno == EINTR)
+				continue;
+			perror("receive");
+			break;
+		}
+		printf("%lld ", (long long)milliseconds());
+		pc_print(stdout, device, object, from, frame, got);
+	}
+	isi_subscribe(&c, &resource, 0);
+	isi_close(&c);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -794,9 +843,11 @@ int main(int argc, char **argv)
 	}
 	if (argc == 2 && !strcmp(argv[1], "--sms-listen"))
 		return sms_listen();
+	if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--listen"))
+		return listen_resource(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
 	fprintf(stderr,
 		"usage: phonet-client --send RES HEX [SECONDS|call] | --version RES |\n"
-		"       --sms-text NUMBER TEXT | --sms-send TPDU | --sms-listen |\n"
+		"       --sms-text NUMBER TEXT | --sms-send TPDU | --sms-listen | --listen RES SECONDS [HEX] |\n"
 		"       --sms-selftest | --sms-text-selftest | --call-session-selftest | --endpoint-check\n");
 	return 2;
 }
