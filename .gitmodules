@@ -46,3 +46,6 @@
 [submodule "linux/yamashell"]
 	path = linux/yamashell
 	url = git@github.com:fluffleswaffles/yamashell.git
+[submodule "userland"]
+	path = linux/e5-rapuyama-linux-userland
+	url = https://github.com/JigokuMaster/e5-rapuyama-linux-userland.git
