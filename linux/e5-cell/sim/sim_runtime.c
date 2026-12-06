@@ -25,6 +25,7 @@
 static int device=-1;
 static uint32_t handlers[6],enabled,sim_owner,sim_transaction,completion_event,fsm_event;
 static int reset_mode,cycle_mode,embedded_mode;
+static uint32_t embedded_context;
 static struct isi_sim_reg last_access;
 static uint32_t last_pc,access_count;
 static void timer_report(void);
@@ -178,6 +179,132 @@ static int reg_io(struct isi_sim_reg *request){
 	return 0;
 }
 
+/* rx shadow (after upstream E6 4cacf9a): the card answers byte by byte into a 32-byte rx FIFO;
+   one late main loop pass (f8, SBIF, ISI backend, log writes) overflowed a 45-byte STATUS answer
+   (dsim 2026-12-05: "< 2 bytes, first 01, ends 01 60") and the HAL then waited for the lost bytes for
+   good. While a card transaction runs (state 1) a 0.5 ms tick moves the FIFO into rx_shadow; the
+   firmware's rx FIFO reads (0x24) and fill reads (0x28/0x29) are served from it. */
+static unsigned char rx_shadow[256];
+static volatile unsigned int rx_head,rx_count,rx_most,rx_aged,rx_drops;
+static volatile uint64_t rx_touched;
+static volatile int rx_lock;
+static uint32_t rx_fifo_view(uint32_t value){
+	uint32_t producer=value&31,fill=((producer-((value>>8)&31))&31)+rx_count;
+	if(fill>31){fill=31;}
+	return (value&~0x1f00U)|(((producer-fill)&31)<<8);
+}
+static void rx_tick_arm(int on);
+/* FIFO event ring (dsim run 4: a held batch stuck at 11 of 16 until the guard fired; run 5's dump
+   showed the pointers wrapped): raw 0x28 = the hardware pointers before the access; printed only
+   when a batch is held 20 ms (5 times at most) or the guard timer fires */
+static struct{uint32_t us;uint8_t kind;uint8_t count;uint16_t raw,rxc,value;}rx_ring[256];
+static volatile unsigned int rx_ring_n;
+enum{RR_TICK=1,RR_READ28,RR_POP_SHADOW,RR_POP_HW,RR_HOLD,RR_HANDLER3,RR_W28,RR_W14,RR_W08,RR_W10};
+static void rx_note(uint8_t kind,uint16_t raw,uint8_t count,uint16_t value){
+	unsigned int i=rx_ring_n++%256;
+	rx_ring[i].us=(uint32_t)now_us();rx_ring[i].kind=kind;rx_ring[i].raw=raw;rx_ring[i].count=count;rx_ring[i].rxc=rx_count;rx_ring[i].value=value;
+}
+static void rx_ring_dump(const char *why){
+	static const char *names[]={"?","tick","r28","pop-sh","pop-hw","hold","h3","w28","w14","w08","w10"};
+	unsigned int n=rx_ring_n;
+	fprintf(stderr,"SIM: fifo ring before %s (us kind raw28 count shadow value):",why);
+	for(unsigned int i=n>256 ? n-256 : 0;i<n;i++){
+		typeof(rx_ring[0]) *e=&rx_ring[i%256];
+		fprintf(stderr," %u:%s:%04x:%u:%u:%x",e->us%10000000,e->kind<=10 ? names[e->kind] : "?",e->raw,e->count,e->rxc,e->value);
+	}
+	fputc('\n',stderr);
+}
+/* card clock (E6 4cacf9a): bits 12..18 of 0x04 divide 38.4 MHz; the E5 HAL runs the card at /10
+   (3.84 MHz, ~0.1 ms a byte after PPS): 32 bytes fill the FIFO in 3.2 ms, and dsim run 5 lost a
+   45-byte STATUS answer to a 4 ms gap with no tick (the pointers wrapped: 43 bytes read as 11).
+   /0x26 (1.01 MHz) gives the FIFO ~12 ms. E5RT_SIM_CLOCK_DIV=0 keeps the HAL's clock. Clock stops
+   between commands are kept on too (E6: stopping it made the card go silent under load);
+   E5RT_SIM_CLOCK_STOP=1 lets them through. */
+static unsigned int clock_div=0x26,clock_stop,clock_stops_kept;
+static uint32_t clock_control=~0U;
+static volatile uint64_t tick_last,tick_gap,tick_gap_at;
+static int shadow_io(struct isi_sim_reg *request){
+	if(device<0){return reg_io(request);}
+	rx_lock=1;
+	int error=0;
+	rx_tick_arm(1);
+	if(request->write && request->offset==0x04){
+		if(!clock_stop && clock_control!=~0U && !(request->value&1) && !((request->value^clock_control)&~1U)){request->value|=1;clock_stops_kept++;}
+		clock_control=request->value;
+		uint32_t div=(request->value>>12)&0x7f;
+		if(clock_div && div && div<clock_div){
+			request->value=(request->value&~0x7f000U)|clock_div<<12;
+			static int told;
+			if(!told++){fprintf(stderr,"SIM: card clock %u kHz instead of %u kHz\n",38400/clock_div,38400/div);}
+		}
+	}
+	if(!request->write && request->offset==0x24 && rx_count){
+		request->value=rx_shadow[rx_head];rx_head=(rx_head+1)%sizeof(rx_shadow);rx_count--;rx_touched=now_us();
+		rx_note(RR_POP_SHADOW,0,1,request->value);
+	}else if(!request->write && request->offset==0x29 && request->size==1 && rx_count){
+		struct isi_sim_reg both={0x28,2,0,0};
+		if(!(error=reg_io(&both))){request->value=(rx_fifo_view(both.value)>>8)&255;}
+	}else if(!(error=reg_io(request))){
+		if(!request->write && request->offset==0x24){rx_note(RR_POP_HW,0,1,request->value);}
+		if(request->write && (request->offset==0x28 || request->offset==0x14 || request->offset==0x08 || request->offset==0x10)){
+			rx_note(request->offset==0x28 ? RR_W28 : request->offset==0x14 ? RR_W14 : request->offset==0x08 ? RR_W08 : RR_W10,0,0,request->value);
+		}
+		if(!request->write && request->offset==0x28){rx_note(RR_READ28,request->value,0,rx_count ? rx_fifo_view(request->value) : request->value);}
+		if(request->write && request->offset==0x28 && rx_count){rx_drops+=rx_count;rx_count=0;}	/* FIFO reset */
+		if(!request->write && request->offset==0x28 && request->size>=2 && rx_count){request->value=rx_fifo_view(request->value);}
+		if(!request->write && request->offset==0x04 && clock_control!=~0U){request->value=(request->value&~0x7f001U)|(clock_control&0x7f001U);}
+	}
+	rx_lock=0;
+	return error;
+}
+static void rx_tick(int number,siginfo_t *info,void *context){
+	(void)number;(void)info;(void)context;
+	/* only while receiving (rx irq b4 enabled, state 1), and from 4 bytes: touching the rx FIFO
+	   mid-transmit raised error irq b3 and a card reset on the E6 */
+	if(device>=0){
+		uint64_t now=now_us();
+		if(tick_last && now-tick_last>tick_gap){tick_gap=now-tick_last;tick_gap_at=now;}
+		tick_last=now;
+	}
+	if(device<0 || rx_lock || !embedded_context || *(volatile uint32_t *)(embedded_context+0x30)!=1 || !(enabled&(1U<<3))){return;}
+	int saved=errno;
+	struct isi_sim_reg fifo={0x28,2,0,0};
+	if(!reg_io(&fifo)){
+		unsigned int fill=((fifo.value&31)-((fifo.value>>8)&31))&31;
+		if(fill>=4){
+			uint64_t now=now_us();
+			if(rx_count && now-rx_touched>100000){rx_aged+=rx_count;rx_count=0;}	/* an answer the HAL gave up on */
+			rx_touched=now;
+			if(fill>rx_most){rx_most=fill;}
+			rx_note(RR_TICK,fifo.value,fill,0);
+			for(;fill && rx_count<sizeof(rx_shadow);fill--){
+				struct isi_sim_reg pop={0x24,1,0,0};
+				if(reg_io(&pop)){break;}
+				rx_shadow[(rx_head+rx_count)%sizeof(rx_shadow)]=pop.value;rx_count++;
+			}
+		}
+	}
+	errno=saved;
+}
+static timer_t rx_timer;
+static int rx_timer_made,rx_timer_armed;
+static void rx_tick_start(void){
+	if(device<0 || rx_timer_made){return;}
+	/* on the runtime's alternate stack: firmware task and f8 stacks are small */
+	struct sigaction tick={.sa_sigaction=rx_tick,.sa_flags=SA_SIGINFO|SA_RESTART|SA_ONSTACK};sigemptyset(&tick.sa_mask);
+	if(sigaction(SIGPROF,&tick,NULL)){fatal("SIM rx tick handler");}
+	struct sigevent event={.sigev_notify=SIGEV_SIGNAL,.sigev_signo=SIGPROF};
+	if(timer_create(CLOCK_MONOTONIC,&event,&rx_timer)){fatal("SIM rx tick");}
+	rx_timer_made=1;
+}
+static void rx_tick_arm(int on){
+	if(!rx_timer_made || on==rx_timer_armed){return;}
+	struct itimerspec every={{0,on ? 500000 : 0},{0,on ? 500000 : 0}};
+	tick_last=0;
+	if(timer_settime(rx_timer,0,&every,NULL)){fatal("SIM rx tick arm");}
+	rx_timer_armed=on;
+}
+
 static int pmic_io(struct isi_sim_pmic *request){
 	if(device>=0){return ioctl(device,ISI_SIM_PMIC,request);}
 	/* embedded: reads are unrestricted, like the bridge (rapuyama_sim.c allowlists writes only) */
@@ -208,6 +335,15 @@ static uint32_t pmic_read(uint32_t dev,uint32_t reg,uint32_t bits){
 	return request.value&((1U<<(bits+1))-1);
 }
 static volatile int watchdog_reported;
+/* PMIC SIM guard timer: 1.1d = 32 kHz ticks, 1.1c bit 0 starts it; it ends in Gazoo id 14 (0x1000).
+   The HAL arms 2 s (fffa) with each command and has no other timeout. */
+static uint32_t guard_ticks;
+static uint64_t guard_due;
+static void guard_written(uint32_t dev,uint32_t reg,uint32_t value){
+	if(dev!=1){return;}
+	if(reg==0x1d){guard_ticks=value;}
+	if(reg==0x1c){guard_due=(value&1) ? now_us()+(uint64_t)guard_ticks*1000000/32768 : 0;}
+}
 static uint32_t pmic_write(uint32_t dev,uint32_t reg,uint32_t bits,uint32_t value){
 	if(bits>15){fatal("invalid PMIC width");}
 	if(embedded_mode && dev==1 && reg==0x17 && bits==15 && value==0x20){
@@ -217,6 +353,7 @@ static uint32_t pmic_write(uint32_t dev,uint32_t reg,uint32_t bits,uint32_t valu
 	struct isi_sim_pmic request={dev,reg,value&((1U<<(bits+1))-1),1};
 	if(pmic_sim_reg(dev,reg)){sim_event(8,1U<<16|dev<<8|reg,request.value);}
 	if(pmic_io(&request)){fprintf(stderr,"SIM PMIC write dev%u reg%02x value%04x caller=%p\n",dev,reg,value,__builtin_return_address(0));fatal("PMIC write");}
+	guard_written(dev,reg,request.value);
 	return 1;
 }
 static const unsigned char adc_channels[]={255,2,255,255,10,4,1,255,255,3,9,8,255,5,12,255,255,255,255,6,7,11,13,0,9,15,16,17,18};
@@ -288,7 +425,7 @@ enum{EV_RX,EV_TX,EV_IRQ,EV_TIMER,EV_FIRE,EV_HANDLER,EV_CANCEL,EV_REG,EV_PMIC};
 static uint32_t last_reg_key,last_reg_value,reg_repeats;
 static struct{uint8_t kind,head[5],tail[2];uint32_t len,value,ms;}runs[256];
 static volatile unsigned int runs_head,runs_tail;
-static unsigned int events_printed;
+static unsigned int events_printed,events_max=4000;	/* E5RT_SIM_TRACE_MAX: a long idle soak needs more */
 static struct{int open,tx;unsigned int len,seen;uint8_t head[5],tail[2];uint32_t ms;}run;
 static void sim_event(uint8_t kind,uint32_t value,uint32_t len){
 	if(!apdu_trace || runs_head-runs_tail>=256){return;}
@@ -311,7 +448,6 @@ static void run_byte(int tx,uint8_t byte){
 	run.tail[0]=run.tail[1];run.tail[1]=byte;run.len++;
 }
 static uint32_t traced_state=0xffffffff;
-static uint32_t embedded_context;
 static void apdu_trace_flush(void){
 	if(!apdu_trace){return;}
 	if(run.open && run.seen==run.len){run_close();}
@@ -324,7 +460,7 @@ static void apdu_trace_flush(void){
 	while(runs_tail!=runs_head){
 		typeof(runs[0]) *r=&runs[runs_tail%256];
 		runs_tail++;
-		if(events_printed++>=4000){continue;}
+		if(events_printed++>=events_max){continue;}
 		switch(r->kind){
 		case EV_TX:
 			/* only a run of exactly 5 bytes is an APDU header; longer runs are data phases (RAND/AUTN,
@@ -357,7 +493,7 @@ int isi_sim_fault(siginfo_t *info,void *context){
 	if(!isi_thumb_mmio(*(uint16_t *)pc,regs,&access) || access.address!=address){fatal("unsupported MMIO instruction");}
 	struct isi_sim_reg request={access.address-0xc6038300,access.size,access.value,access.write};
 	last_pc=pc;access_count++;last_access=request;
-	if(reg_io(&request)){
+	if(shadow_io(&request)){
 		fprintf(stderr,"SIM MMIO: pc=%08x offset=%02x size=%u write=%u value=%08x\n",pc,request.offset,request.size,request.write,request.value);
 		fatal("register transfer");
 	}
@@ -376,7 +512,7 @@ static void hardware_snapshot(const char *stage){
 	const uint32_t offsets[]={4,8,0xc,0x10,0x14,0x28};
 	for(unsigned int i=0;i<sizeof(offsets)/sizeof(offsets[0]);i++){
 		struct isi_sim_reg request={offsets[i],offsets[i]==0x28 ? 2 : 4,0,0};
-		if(reg_io(&request)){fatal("diagnostic register read");}
+		if(shadow_io(&request)){fatal("diagnostic register read");}
 		fprintf(stderr," %02x=%08x",request.offset,request.value);
 	}
 	fprintf(stderr," pmic1.1c=%04x pmic1.1d=%04x pmic2.1=%04x pmic2.3=%04x enabled=%02x\n",pmic_read(1,0x1c,15),pmic_read(1,0x1d,15),pmic_read(2,1,15),pmic_read(2,3,15),enabled);
@@ -390,7 +526,7 @@ static unsigned int traced;
 static void trace_event(uint32_t what){
 	if(traced==sizeof(trace)/sizeof(trace[0])){return;}
 	struct isi_sim_reg request={0x28,2,0,0};
-	if(device>=0 && reg_io(&request)){fatal("trace FIFO read");}
+	if(device>=0 && shadow_io(&request)){fatal("trace FIFO read");}
 	trace[traced++]=(typeof(trace[0])){(uint32_t)now_us(),what,request.value};
 }
 
@@ -398,12 +534,13 @@ static void trace_event(uint32_t what){
    0x2000>>(id-13) in device 2 regs 1 (pending) / 3 (mask), handler at c683d280 + 8 + id*4.
    (Before 2026-11-11 the handler slot was one too far: bit 0x1000 = id 14, the deferred-start
    resume the SIM start routine c638cd1f unmasks, ran id 15's handler instead.) */
-static void gazoo_service(void){
+static void gazoo_service(uint32_t force){
 	/* like the hardware: the pending register is only read when an unmasked SIM id can fire (it
 	   may clear on read; xg10: a masked id 14 event read away here never resumed the data phase) */
 	uint32_t mask=pmic_raw(2,3);
 	if((mask&0x3800)==0x3800){return;}
-	uint32_t pending=pmic_raw(2,1)&~mask&0x3800;
+	uint32_t pending=(pmic_raw(2,1)|force)&~mask&0x3800;
+	if(pending&0x1000){guard_due=0;}
 	for(unsigned int id=13;id<=15;id++){
 		if(!(pending&(0x2000>>(id-13)))){continue;}
 		trace_event(0x100|id);sim_event(5,0x100|id,pending);
@@ -417,10 +554,21 @@ static int rx_batch_ready(uint32_t context){
 	uint32_t batch=word(context+0x50),depth=word(context+0x74);
 	if(!(enabled&(1U<<3)) || !batch || depth!=32 || batch>=depth){return 0;}
 	struct isi_sim_reg request={0x28,2,0,0};
-	if(reg_io(&request)){fatal("RX FIFO read");}
+	if(shadow_io(&request)){fatal("RX FIFO read");}
 	uint32_t producer=request.value&255,consumer=(request.value>>8)&255;
 	if(producer>=depth || consumer>=depth){return 0;}
 	return ((producer-consumer)&(depth-1))>=batch;
+}
+/* the rx handler pops its whole batch (+0x50) without looking at the FIFO; the hardware raises b4
+   only once the batch is there, but the bridge's one-shot latch can hand over a b4 from before the
+   HAL set the next batch (dsim run 3: 27 popped with ~17 there, "< 45 bytes ... ends 00 00", NOSIM
+   4 min later). 1 = a batch is set and not all of it is there (FIFO + shadow) */
+static int rx_batch_short(uint32_t context){
+	uint32_t batch=word(context+0x50),depth=word(context+0x74);
+	if(!(enabled&(1U<<3)) || !batch || depth!=32 || batch>=depth){return 0;}
+	struct isi_sim_reg request={0x28,2,0,0};
+	if(shadow_io(&request)){fatal("RX FIFO read");}
+	return ((request.value-(request.value>>8))&31)<batch;
 }
 void isi_sim_attach(void){
 	uint32_t pointer=word(0xc638d46c);
@@ -430,6 +578,11 @@ void isi_sim_attach(void){
 
 	if(device>=0 && word(embedded_context+0x30)==0){pmic_write(2,1,15,0x1000);}
 	apdu_trace=getenv("E5RT_SIM_TRACE")!=NULL;
+	if(getenv("E5RT_SIM_TRACE_MAX")){events_max=strtoul(getenv("E5RT_SIM_TRACE_MAX"),NULL,0);}
+	const char *div=getenv("E5RT_SIM_CLOCK_DIV");
+	if(div && *div){unsigned long v=strtoul(div,NULL,0);clock_div=!v || (v>=0x0a && v<=0x26) ? (unsigned int)v : clock_div;}
+	clock_stop=getenv("E5RT_SIM_CLOCK_STOP")!=NULL;
+	rx_tick_start();
 	fprintf(stderr,"SIM backend attached: context=%08x state=%u ready=%u\n",embedded_context,word(embedded_context+0x30),word(embedded_context+0x78));
 }
 
@@ -441,7 +594,30 @@ void isi_sim_service(void){
 	/* live: PMIC SIM events wait while a card transaction runs (state 1). xg11: id 14 dispatched by
 	   this poll in the middle of a 45-byte reply made its handler power the card down after 20 bytes;
 	   on the phone the UART interrupts would have completed the transfer first */
-	if(device<0 || word(embedded_context+0x30)!=1){gazoo_service();}
+	if(device<0 || word(embedded_context+0x30)!=1){gazoo_service(0);}
+	else if(guard_due && now_us()>guard_due+50000){
+		/* ...but the HAL's 2 s guard timer must still end a transaction it waits on: without it a
+		   lost answer left state 1 and the SIM silent for good (dsim 2026-12-05). Real pending
+		   first; if the PMIC shows none, its handler runs anyway (E6: "guard timer overdue") */
+		static unsigned int overdue;
+		uint32_t pend=pmic_raw(2,1),mask=pmic_raw(2,3);
+		if(overdue++<20){fprintf(stderr,"SIM: guard timer (%u ticks) %llu ms overdue in a transaction (gazoo %04x mask %04x), running its handler\n",guard_ticks,(unsigned long long)(now_us()-guard_due)/1000,pend,mask);hardware_snapshot("guard overdue");rx_ring_dump("guard overdue");}
+		guard_due=0;
+		gazoo_service(0x1000);
+	}
+	if(device>=0){
+		static unsigned int most_logged,aged_logged,drops_logged;
+		if(rx_most!=most_logged){most_logged=rx_most;fprintf(stderr,"SIM: rx shadow took the FIFO at fill %u\n",rx_most);}
+		if(rx_aged!=aged_logged){aged_logged=rx_aged;fprintf(stderr,"SIM: rx shadow aged out %u bytes in all\n",rx_aged);}
+		static uint64_t gap_logged;static unsigned int stops_logged;
+		if(tick_gap>=2000 && tick_gap>gap_logged && tick_gap>gap_logged*5/4){gap_logged=tick_gap;fprintf(stderr,"SIM: rx tick gap %llu us at %llu ms\n",(unsigned long long)tick_gap,(unsigned long long)tick_gap_at/1000);}
+		if(clock_stops_kept>=stops_logged*2+1 && stops_logged<12){stops_logged++;fprintf(stderr,"SIM: kept the card clock on through %u idle stops\n",clock_stops_kept);}
+		if(rx_drops!=drops_logged){drops_logged=rx_drops;fprintf(stderr,"SIM: rx shadow dropped %u bytes on FIFO resets in all\n",rx_drops);}
+		/* tick off after 500 ms without a transaction */
+		static uint64_t busy_until;
+		if(word(embedded_context+0x30)==1 || rx_count){busy_until=now_us()+500000;}
+		else if(rx_timer_armed && now_us()>busy_until){rx_tick_arm(0);}
+	}
 	uint32_t pending=0;
 	if(device>=0){
 		ssize_t count=read(device,&pending,4);
@@ -449,6 +625,25 @@ void isi_sim_service(void){
 		if(count>=0 && count!=4){fatal("embedded IRQ size");}
 		if(word(embedded_context+0x30)==1 && rx_batch_ready(embedded_context)){pending|=1U<<3;}
 	}else{pending=peer.pending;peer.pending=0;}
+	static uint64_t held_since;
+	if(device>=0 && (pending&enabled&(1U<<3)) && word(embedded_context+0x30)==1 && rx_batch_short(embedded_context)){
+		/* held (b4 stays off in the bridge; rx_batch_ready delivers it once the batch is in), at
+		   most 50 ms so a batch that never fills still reaches the HAL as before */
+		uint64_t now=now_us();
+		if(!held_since){held_since=now;}
+		rx_note(RR_HOLD,0,word(embedded_context+0x50),(uint16_t)((now-held_since)/1000));
+		if(now-held_since<50000){
+			static unsigned int helds;
+			if(helds++<20){fprintf(stderr,"SIM: rx irq before its %u-byte batch, held back\n",word(embedded_context+0x50));}
+			pending&=~(1U<<3);
+		}else{held_since=0;}
+	}else if(pending&(1U<<3)){held_since=0;}
+	if(held_since && now_us()-held_since>20000){
+		static unsigned int dumps;
+		if(dumps++<5){fprintf(stderr,"SIM: rx batch held 20 ms\n");hardware_snapshot("held 20 ms");rx_ring_dump("held 20 ms");}
+		held_since=0;	/* one dump per hold */
+	}
+	if(device>=0 && (pending&enabled&(1U<<3))){rx_note(RR_HANDLER3,0,0,0);}
 	for(unsigned int i=0;i<6;i++){
 		if((pending&enabled&(1U<<i)) && handlers[i]){
 			sim_event(5,i,pending);
@@ -492,7 +687,7 @@ static void wait_transaction(uint32_t context,int reset){
 	uint64_t end=now_us()+(device>=0 ? 3000000 : 10000000);
 	while(word(context+0x30) && now_us()<end){
 		timer_service();
-		if(gazoo_poll){gazoo_service();}
+		if(gazoo_poll){gazoo_service(0);}
 		uint32_t pending=0;
 		if(device>=0){
 			struct pollfd descriptor={.fd=device,.events=POLLIN};
