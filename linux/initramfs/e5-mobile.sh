@@ -5,7 +5,8 @@
 #   mobile        status: modem, network, data, APN, bytes, battery
 #   mobile on     data on: PDP context (e5gprs), default route via gprs0
 #                 (metric 600: Wi-Fi and the PC link win while up), DNS when
-#                 Wi-Fi has no default route
+#                 Wi-Fi has no default route; sets the clock by ntp if it is
+#                 still 1970 (no rtc), like wifi
 #   mobile off    data off, routes and resolv.conf back; the modem keeps running
 #   mobile setup  asks for the IMEI (*#06# in Symbian, checked: 15 digits +
 #                 check digit) and the APN, saves them on the card
@@ -102,6 +103,21 @@ status() {
 	done
 }
 
+# no rtc: the clock is 1970 until ntp, and apk (tls) fails before that (like
+# wifi). At most 30 s (3G pings take 0.4-0.9 s): ntpd -q waits forever when
+# no server answers
+clock_set() {
+	[ "$(date +%Y)" -lt 2025 ] || return 0
+	say "mobile: setting the clock..."
+	ntpd -n -q -p pool.ntp.org > /dev/null 2>&1 &
+	ntp=$!
+	( sleep 30; kill "$ntp" 2> /dev/null ) > /dev/null 2>&1 &
+	guard=$!
+	if wait "$ntp"; then say "mobile: clock set, $(date)"
+	else say "mobile: ntp failed, try again later: ntpd -n -q -p pool.ntp.org" >&2; fi
+	kill "$guard" 2> /dev/null
+}
+
 on() {
 	need_root
 	m=$(modem_line)
@@ -141,6 +157,7 @@ on() {
 		cat "$RUN/resolv.conf.mobile" > "$ETC/resolv.conf"
 	fi
 	say "mobile: data on $ip4 ($ifn)"
+	clock_set
 }
 
 off() {

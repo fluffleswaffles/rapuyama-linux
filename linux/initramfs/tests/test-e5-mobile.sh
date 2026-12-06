@@ -528,6 +528,34 @@ t_on_waits_leftover_context() {
 	has "data on"
 }
 
+# clock: ntp only while the clock is before 2025 (stub date: 1970 for +%Y)
+clock_stubs() {
+	printf '#!/bin/sh\n[ "$1" = +%%Y ] && { echo 1970; exit 0; }\necho "Thu Jan  1 00:00:42 UTC 1970"\n' > "$T/bin/date"
+	printf '#!/bin/sh\necho "ntpd $*" >> "%s/calls"\nexit %s\n' "$T" "$1" > "$T/bin/ntpd"
+	chmod +x "$T/bin/date" "$T/bin/ntpd"
+}
+t_clock_1970() {
+	mob_setup clock_1970; fast; clock_stubs 0
+	mob on
+	check $rc = 0
+	has "data on 10.20.30.40"; has "mobile: clock set"
+	grep -q '^ntpd -n -q -p pool.ntp.org$' "$T/calls" || no "no ntpd: $(cat "$T/calls")"
+}
+t_clock_ntp_fails() {
+	mob_setup clock_ntp_fails; fast; clock_stubs 1
+	mob on
+	check $rc = 0
+	has "data on 10.20.30.40"; has "ntp failed, try again later"
+}
+t_clock_already_set() {
+	mob_setup clock_already_set; fast
+	printf '#!/bin/sh\necho "ntpd $*" >> "%s/calls"\n' "$T" > "$T/bin/ntpd"; chmod +x "$T/bin/ntpd"
+	mob on
+	check $rc = 0
+	grep -q '^ntpd' "$T/calls" && no "ntpd ran with the clock set"
+	case "$out" in *clock*) no "clock message: $out" ;; esac
+}
+
 # ---- runner ----
 ALL="${*:-$(sed -n 's/^t_\([a-z0-9_]*\)() {$/\1/p' "$0")}"
 for name in $ALL; do
