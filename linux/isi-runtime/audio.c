@@ -13,10 +13,14 @@
 #include <string.h>
 #include <errno.h>
 #include <assert.h>
+#include <math.h>
 #include <signal.h>
 #include <time.h>
 #include <poll.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
+#include <dirent.h>
+#include <linux/input.h>
 #include <alsa/asoundlib.h>
 #include "../yamashell/level.h"
 #include "../yamashell/config.h"
@@ -24,10 +28,10 @@
 #define RING 65280u
 #define PREFILL 19200u
 
-#define PREFETCH_FRAMES ((5 + 7 + 9 + 11 + 13 + 15 + 34 + 17) * 240u)
+#define PREFETCH_FRAMES (10u * 240u)
 
 #ifndef CAPTURE_FRAMES
-#define CAPTURE_FRAMES (4 * ((PREFETCH_FRAMES + 959) / 960) * 960)
+#define CAPTURE_FRAMES 48000u
 #endif
 #define STATE "/run/rapuyama-audio"
 
@@ -220,6 +224,111 @@ static int audio_control(struct session *s, const unsigned char *parameters, siz
 	}
 	return 0;
 }
+
+#define CLIENTS 0xc6811e34u
+#define MEDIA_SLOT (CLIENTS + 2 * 0x44)
+static void media_level(struct session *s)
+{
+	char path[32];
+	uint16_t id, level[2], db[2], full = 1000, zero = 0;
+	uint8_t mode = 0, lin = 1, dirty = 1;
+	snprintf(path, sizeof(path), "/proc/%d/mem", s->owner);
+	int fd = open(path, O_RDWR);
+	if (fd < 0)
+		return;
+	if (pread(fd, &id, 2, MEDIA_SLOT) != 2 || id != 4 ||
+		pread(fd, &mode, 1, MEDIA_SLOT + 2) != 1 ||
+		pread(fd, &level[0], 2, MEDIA_SLOT + 4) != 2 ||
+		pread(fd, &db[0], 2, MEDIA_SLOT + 6) != 2 ||
+		pread(fd, &level[1], 2, MEDIA_SLOT + 0x18) != 2 ||
+		pread(fd, &db[1], 2, MEDIA_SLOT + 0x1a) != 2)
+		fputs("media client not found, level unchanged\n", stderr);
+	else if (mode != lin || level[0] != full || level[1] != full || db[0] != zero || db[1] != zero)
+	{
+		if (pwrite(fd, &lin, 1, MEDIA_SLOT + 2) != 1 ||
+			pwrite(fd, &full, 2, MEDIA_SLOT + 4) != 2 ||
+			pwrite(fd, &zero, 2, MEDIA_SLOT + 6) != 2 ||
+			pwrite(fd, &full, 2, MEDIA_SLOT + 0x18) != 2 ||
+			pwrite(fd, &zero, 2, MEDIA_SLOT + 0x1a) != 2 ||
+			pwrite(fd, &dirty, 1, MEDIA_SLOT + 0x41) != 1)
+			fputs("media level write failed\n", stderr);
+	}
+	close(fd);
+}
+static int jack_state = -1, jack_evfd = -2;
+
+static int jack_plugged(void)
+{
+	if (jack_evfd == -2)
+	{
+		jack_evfd = -1;
+		DIR *d = opendir("/dev/input");
+		if (d)
+		{
+			struct dirent *e;
+			while ((e = readdir(d)))
+			{
+				if (strncmp(e->d_name, "event", 5))
+					continue;
+				char p[64], name[64] = "";
+				snprintf(p, sizeof(p), "/dev/input/%s", e->d_name);
+				int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+				if (fd < 0)
+					continue;
+				if (ioctl(fd, EVIOCGNAME(sizeof(name)), name) >= 0 && !strcmp(name, "rapuyama-jack"))
+				{
+					jack_evfd = fd;
+					break;
+				}
+				close(fd);
+			}
+			closedir(d);
+		}
+	}
+	if (jack_evfd >= 0)
+	{
+		unsigned char sw[(SW_MAX + 7) / 8] = {0};
+		if (ioctl(jack_evfd, EVIOCGSW(sizeof(sw)), sw) >= 0)
+			return (sw[SW_HEADPHONE_INSERT / 8] >> (SW_HEADPHONE_INSERT % 8)) & 1;
+	}
+	FILE *f = fopen("/sys/devices/platform/soc/20030700.watchdog/adc", "r");
+	if (!f)
+		return 0;
+	int ch, val, plugged = 0;
+	while (fscanf(f, "%d %d", &ch, &val) == 2)
+	{
+		if (ch == 4)
+		{
+			plugged = (val < 512);
+			break;
+		}
+	}
+	fclose(f);
+	return plugged;
+}
+
+static void jack_notify(struct session *s, int plugged)
+{
+	if (plugged == jack_state)
+		return;
+	jack_state = plugged;
+	if (!plugged)
+		return;
+	unsigned char body[] = {0x21, 0xff, 0x01, 0x13, 0x04, 0xac, 0x00};
+	unsigned char reply[256];
+	int n = exchange(s, 0xc9, body, sizeof(body), 0x22, reply);
+	if (n >= 0)
+		fprintf(stderr, "jack_notify: headphones (c9/21 ok)\n");
+}
+
+static unsigned char audio_item01(int plugged)
+{
+	const char *env_item = getenv("MODEM_AUDIO_ITEM01");
+	if (env_item && *env_item)
+		return (unsigned char)strtoul(env_item, NULL, 16);
+	return plugged ? 0x34 : 0x0d;
+}
+
 static int audio_start(struct session *s)
 {
 	unsigned char reply[256];
@@ -228,7 +337,11 @@ static int audio_start(struct session *s)
 	if (n != 4 || !reply[2] || reply[3])
 		return -1;
 	s->app = reply[2];
-	const unsigned char control0[] = {0x14, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x03, 0x08, 0x01, 0x00, 0x00, 0x0d, 0x00, 0x00};
+	int plugged = jack_plugged();
+	jack_notify(s, plugged);
+	unsigned char item = audio_item01(plugged);
+	fprintf(stderr, "audio_start: item01=0x%02x (jack=%d)\n", item, plugged);
+	unsigned char control0[] = {0x14, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x03, 0x08, 0x01, 0x00, 0x00, item, 0x00, 0x00};
 	const unsigned char control1[] = {0x14, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x03, 0x08, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00};
 	const unsigned char control2[] = {0x14, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x03, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00};
 	const unsigned char control3[] = {0x14, 0x00, 0x05, 0x00, 0x00, 0x00, 0x02, 0x03, 0x08, 0x0c, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x08, 0x05, 0x00, 0x00, 0x10, 0x00, 0x00};
@@ -382,9 +495,70 @@ static int speech_active(void)
 	}
 	return active;
 }
+
+static const struct
+{
+	int level;
+	const char *pcm, *control;
+} outputs[] = {
+	{LEVEL_VOLUME, "media", "Media Playback Volume"},
+	{LEVEL_RING, "ring", "Ring Playback Volume"},
+	{LEVEL_NOTIFY, "notification", "Notification Playback Volume"},
+	{LEVEL_ALARM, "alarm", "Alarm Playback Volume"},
+};
+
+static void outputs_create(void)
+{
+	for (unsigned i = 0; i < sizeof(outputs) / sizeof(*outputs); i++)
+	{
+		snd_pcm_t *pcm;
+		if (snd_pcm_open(&pcm, outputs[i].pcm, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) < 0)
+			fprintf(stderr, "no %s output\n", outputs[i].pcm);
+		else
+			snd_pcm_close(pcm);
+	}
+}
+static void outputs_sync(struct source *in)
+{
+	static double next;
+	static struct timespec seen;
+	static ino_t seen_ino;
+	static int synced;
+	char path[512];
+	struct stat st = {0};
+	if (now() < next)
+		return;
+	next = now() + 0.025;
+	if (config_dir(path, sizeof(path)))
+	{
+		strncat(path, "/settings.conf", sizeof(path) - strlen(path) - 1);
+		stat(path, &st);
+	}
+	if (synced && st.st_ino == seen_ino && st.st_mtim.tv_sec == seen.tv_sec && st.st_mtim.tv_nsec == seen.tv_nsec)
+		return;
+	seen = st.st_mtim;
+	seen_ino = st.st_ino;
+	synced = 1;
+	snd_ctl_elem_value_t *v;
+	snd_ctl_elem_value_alloca(&v);
+	for (unsigned i = 0; i < sizeof(outputs) / sizeof(*outputs); i++)
+	{
+		/* perceptual loudness: -10 dB per halving (~33.2*log10): 50%=-10 dB, 25%=-20 dB, 10%=-33 dB. softvol spans -50..0 dB */
+		int pct = level_get(outputs[i].level);
+		long raw = pct <= 0 ? 0 : lround(255 * (1 + fmax(-50.0, 33.2 * log10(pct / 100.0)) / 50.0));
+		snd_ctl_elem_value_clear(v);
+		snd_ctl_elem_value_set_interface(v, SND_CTL_ELEM_IFACE_MIXER);
+		snd_ctl_elem_value_set_name(v, outputs[i].control);
+		snd_ctl_elem_value_set_integer(v, 0, raw);
+		snd_ctl_elem_value_set_integer(v, 1, raw);
+		if (snd_ctl_elem_write(in->ctl, v) < 0)
+			synced = 0;
+	}
+}
 static int capture_block(struct source *in, int16_t *pcm)
 {
 	size_t done = 0;
+	outputs_sync(in);
 	while (done < 240 && !stopped)
 	{
 		snd_pcm_sframes_t n = snd_pcm_readi(in->pcm, pcm + done * 2, 240 - done);
@@ -440,12 +614,12 @@ static int source_block(struct source *in, int16_t *pcm)
 	in->frames += 240;
 	return 1;
 }
-static void pack_block(unsigned char *out, const int16_t *pcm, int volume)
+static void pack_block(unsigned char *out, const int16_t *pcm)
 {
 	for (unsigned channel = 0; channel < 2; channel++)
 		for (unsigned frame = 0; frame < 240; frame++)
 		{
-			int32_t sample = (int32_t)pcm[frame * 2 + channel] * volume * 256 / 100;
+			int32_t sample = (int32_t)pcm[frame * 2 + channel] * 256;
 			memcpy(out + (channel * 240 + frame) * 4, &sample, 4);
 		}
 }
@@ -453,7 +627,6 @@ static int fill_live(unsigned char *ring, unsigned pos, unsigned count, struct s
 {
 	if (pos % 1920 || count % 1920 || count > RING)
 		return -1;
-	int volume = level_get(LEVEL_VOLUME);
 	int16_t pcm[480];
 	unsigned char block[RING];
 	for (unsigned offset = 0; offset < count; offset += 1920)
@@ -462,7 +635,7 @@ static int fill_live(unsigned char *ring, unsigned pos, unsigned count, struct s
 		if (r < 0)
 			return -1;
 		if (r)
-			pack_block(block + offset, pcm, volume);
+			pack_block(block + offset, pcm);
 		else
 			memset(block + offset, 0, 1920);
 	}
@@ -473,11 +646,25 @@ static int play(struct session *s, unsigned char *ring, struct source *in)
 {
 	unsigned writepos = PREFILL, lastread = 0, stalls = 0;
 	uint64_t written = PREFILL, consumed = 0;
-	double start = now();
+	double start = now(), jack_at = start;
 	while (!stopped && alive(s))
 	{
 		if (speech_active())
 			return 0;
+		double t = now();
+		if (t - jack_at >= 0.5)
+		{
+			jack_at = t;
+			int plugged = jack_plugged();
+			if (plugged != jack_state)
+			{
+				jack_notify(s, plugged);
+				unsigned char item = audio_item01(plugged);
+				unsigned char control[] = {0x14, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x03, 0x08, 0x01, 0x00, 0x00, item, 0x00, 0x00};
+				if (!audio_control(s, control, sizeof(control)))
+					fprintf(stderr, "play: switched item01=0x%02x (jack=%d)\n", item, plugged);
+			}
+		}
 		unsigned char packet[14], reply[256];
 		publish(packet, 0, writepos, 5);
 		s->published = 1;
@@ -537,7 +724,7 @@ int main(int argc, char **argv)
 			pcm[2 * i] = (int16_t)(i - 120);
 			pcm[2 * i + 1] = (int16_t)(120 - i);
 		}
-		pack_block(out, pcm, 100);
+		pack_block(out, pcm);
 		for (unsigned c = 0; c < 2; c++)
 			for (unsigned i = 0; i < 240; i++)
 			{
@@ -545,10 +732,7 @@ int main(int argc, char **argv)
 				memcpy(&v, out + (c * 240 + i) * 4, 4);
 				assert(v == (int32_t)pcm[i * 2 + c] * 256);
 			}
-		pack_block(out, pcm, 0);
-		for (unsigned i = 0; i < sizeof(out); i++)
-			assert(!out[i]);
-		puts("PASS original240-sample planes, Q23 conversion and mute");
+		puts("PASS original240-sample planes and Q23 conversion");
 		return 0;
 	}
 	if (argc != 1)
@@ -668,6 +852,7 @@ int main(int argc, char **argv)
 	fprintf(f, "%d\n", getpid());
 	if (fclose(f))
 		fail("pid write");
+	outputs_create();
 	printf("AUDIO_READY buffer=%08lx owner=%d mode=0 capture=%u\n", physical, s.owner, (unsigned)CAPTURE_FRAMES);
 	int result = 0;
 	while (!stopped && alive(&s))
@@ -717,6 +902,7 @@ int main(int argc, char **argv)
 			result = 1;
 			break;
 		}
+		media_level(&s);
 		if (dsp_control(&s, open_pcm, sizeof(open_pcm), 0x33, 4))
 		{
 			keep_endpoint(&s);

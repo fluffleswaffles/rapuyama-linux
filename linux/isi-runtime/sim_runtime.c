@@ -15,13 +15,17 @@
 #include <time.h>
 #include <ucontext.h>
 #include <poll.h>
+#include <dirent.h>
+#include <linux/i2c.h>
+#include <linux/i2c-dev.h>
+#include <linux/input.h>
 #include "address_space.h"
 #include "sim_bridge.h"
 #include "sim_runtime.h"
 #include "thumb_mmio.h"
 #include "thumb_redirect.h"
 
-static int device=-1;
+static int device=-1,i2c1_fd=-1,jack_fd=-1;
 static uint32_t handlers[6],enabled,sim_owner,sim_transaction,completion_event,fsm_event;
 static int reset_mode,cycle_mode,embedded_mode;
 static struct isi_sim_reg last_access;
@@ -61,6 +65,14 @@ static int private_ram(uint32_t address,uint32_t size){return address>=0xc680000
 static uint32_t word(uint32_t address){return *(uint32_t *)address;}
 /* tasks readied in irq context wait in the deferred queue (0xc681b300), flushed only when a task blocks into idle */
 static void schedule_tasks(void){((void (*)(void))0xc62bc10b)();((void (*)(void))0xc62bc1c7)();}
+
+static void run_irq(void (*fn)(void)){
+	volatile uint8_t *in_irq=(volatile uint8_t *)0xc681a83c;
+	(*in_irq)++;
+	fn();
+	(*in_irq)--;
+	schedule_tasks();
+}
 static void timing_dump(const char *why){
 	fprintf(stderr,"SIM timing before %s (1c/1d/1 pmic writes, 11c 1c read, 201 gazoo pending, 31x gazoo handler, 4xx hal timer set, 5xx fired, 6xx sim irq handler, 708 status ack, 710 error status):",why);
 	for(unsigned int i=timing_next>128 ? timing_next-128 : 0;i<timing_next;i++){fprintf(stderr," %03x=%x@%llu",timing[i%128].what,timing[i%128].value,(unsigned long long)timing[i%128].us/1000);}
@@ -154,7 +166,7 @@ static void timer_service(void){
 		struct sim_timer *timer=&timers[i];
 		if(timer->deadline && timer->deadline<=now){
 			void (*callback)(void)=(void *)(uintptr_t)timer->callback;
-			timer->deadline=timer->period ? now+timer->period : 0;timer_fires++;timing_note(0x500|i,timer->callback);callback();schedule_tasks();now=now_us();counter(now);
+			timer->deadline=timer->period ? now+timer->period : 0;timer_fires++;timing_note(0x500|i,timer->callback);run_irq(callback);now=now_us();counter(now);
 		}
 	}
 }
@@ -185,6 +197,24 @@ static unsigned int idle_ms=2;
 static uint64_t active_until;
 static uint64_t worst_gap,worst_gap_at,last_service;
 static void hardware_snapshot(const char *stage);
+static int open_jack_input(void){
+	DIR *d=opendir("/dev/input");
+	if(!d){return -1;}
+	struct dirent *e;
+	while((e=readdir(d))){
+		if(strncmp(e->d_name,"event",5)){continue;}
+		char p[64],name[64]="";
+		snprintf(p,sizeof(p),"/dev/input/%s",e->d_name);
+		int fd=open(p,O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+		if(fd<0){continue;}
+		if(ioctl(fd,EVIOCGNAME(sizeof(name)),name)>=0 && !strcmp(name,"rapuyama-jack")){
+			closedir(d);return fd;
+		}
+		close(fd);
+	}
+	closedir(d);return -1;
+}
+
 int isi_sim_open(const char *path,int embedded){
 	embedded_mode=embedded;
 	if(!path){
@@ -197,6 +227,8 @@ int isi_sim_open(const char *path,int embedded){
 	if(embedded){
 		struct isi_sim_adc probe={19,0};
 		if(ioctl(device,ISI_SIM_ADC,&probe)!=-1 || errno!=EINVAL){close(device);device=-1;errno=EPROTONOSUPPORT;return -1;}
+		i2c1_fd=open("/dev/i2c-1",O_RDWR|O_CLOEXEC);
+		jack_fd=open_jack_input();
 	}
 	return 0;
 }
@@ -373,10 +405,15 @@ static int pmic_io(struct isi_sim_pmic *request){
 	return 0;
 }
 
+static uint16_t refused[2][64];static uint64_t refused_seen[2];
+static int refused_reg(uint32_t dev,uint32_t reg){return errno==EPERM && (dev==1 || dev==2) && reg<64;}
 static uint32_t pmic_read(uint32_t dev,uint32_t reg,uint32_t bits){
 	if(bits>15){fatal("invalid PMIC width");}
 	struct isi_sim_pmic request={dev,reg,0,0};
-	if(pmic_io(&request)){fprintf(stderr,"SIM PMIC read dev%u reg%02x caller=%p\n",dev,reg,__builtin_return_address(0));fatal("PMIC read");}
+	if(pmic_io(&request)){
+		if(!refused_reg(dev,reg)){fprintf(stderr,"SIM PMIC read dev%u reg%02x caller=%p\n",dev,reg,__builtin_return_address(0));fatal("PMIC read");}
+		request.value=refused[dev-1][reg];
+	}
 	if(dev==1 && reg==0x1c){timing_note(0x11c,request.value);}
 	return request.value&((1U<<(bits+1))-1);
 }
@@ -393,6 +430,19 @@ static uint32_t pmic_write(uint32_t dev,uint32_t reg,uint32_t bits,uint32_t valu
 		if(dev==1 && reg==0x1e){sim_supply=(value&mask)|0x10000;}
 		sim_timer_written(reg,value&mask);
 		return 1;
+	}
+	if(refused_reg(dev,reg) && !(dev==2 && (reg==1 || reg==3))){
+		if(!(refused_seen[dev-1]&(1ULL<<reg))){refused_seen[dev-1]|=1ULL<<reg;fprintf(stderr,"SIM: PMIC dev%u reg%02x refused by the bridge, kept in the runtime from %04x\n",dev,reg,value&mask);}
+		refused[dev-1][reg]=value&mask;return 1;
+	}
+
+	if(errno==EPERM && dev==2 && (reg==1 || reg==3)){
+		struct isi_sim_pmic current={dev,reg,0,0};
+		if(reg==3 && pmic_io(&current)){fatal("Gazoo mask read");}
+		request=(struct isi_sim_pmic){dev,reg,reg==3 ? (current.value&~0x3800U)|(value&0x3800) : value&0x3800,1};
+		static unsigned int kept;
+		if(kept++<10){fprintf(stderr,"SIM: Gazoo reg%02x write %04x kept to the SIM bits: %04x\n",reg,value&mask,request.value);}
+		if((reg==1 && !request.value) || (reg==3 && request.value==current.value) || !pmic_io(&request)){return 1;}
 	}
 	if(errno==ETIMEDOUT){
 		struct isi_sim_pmic check={dev,reg,0,0};
@@ -451,6 +501,50 @@ static uint32_t sim_irq_bind(uint32_t number,uint32_t handler,uint32_t priority)
 	if(!handler){irq_disable(number);handlers[index]=0;return 0;}
 	return irq_register(number,handler);
 }
+
+static uint32_t hal_i2c_write(uint32_t port,uint32_t speed,uint32_t addr,uint32_t len,uint32_t buf_ptr,uint32_t cb){
+	(void)speed;
+	if(!cb){return 4;}
+	uint32_t status=5;
+	if(port==3 && i2c1_fd>=0 && len>0 && len<=256 && buf_ptr){
+		uint8_t *buf=(uint8_t *)(uintptr_t)buf_ptr;
+		struct i2c_msg msg={.addr=(uint16_t)addr,.flags=0,.len=(uint16_t)len,.buf=buf};
+		struct i2c_rdwr_ioctl_data rdwr={.msgs=&msg,.nmsgs=1};
+		int r=ioctl(i2c1_fd,I2C_RDWR,&rdwr);
+		status=(r==1) ? 1 : 5;
+		if(r!=1){fprintf(stderr,"i2c%u wr %02x [%u] failed: %d (err=%d)\n",port,addr,len,r,r<0 ? errno : 0);}
+	}else{
+		fprintf(stderr,"i2c%u wr %02x [%u]: unbridged (fd=%d)\n",port,addr,len,i2c1_fd);
+	}
+	((void (*)(uint32_t,uint32_t,uint32_t))cb)(status,addr,port);
+	return 1;
+}
+
+static uint32_t hal_i2c_read(uint32_t port,uint32_t speed,uint32_t addr,uint32_t rx_desc_ptr,uint32_t cb){
+	(void)speed;
+	if(!cb){return 4;}
+	uint32_t status=5;
+	if(port==3 && i2c1_fd>=0 && rx_desc_ptr){
+		uint8_t reg=*(uint8_t *)(uintptr_t)rx_desc_ptr;
+		uint16_t len=*(uint16_t *)(uintptr_t)(rx_desc_ptr+2);
+		uint8_t *buf=*(uint8_t **)(uintptr_t)(rx_desc_ptr+4);
+		if(len>0 && len<=256 && buf){
+			struct i2c_msg msgs[2]={
+				{.addr=(uint16_t)addr,.flags=0,.len=1,.buf=&reg},
+				{.addr=(uint16_t)addr,.flags=I2C_M_RD,.len=len,.buf=buf},
+			};
+			struct i2c_rdwr_ioctl_data rdwr={.msgs=msgs,.nmsgs=2};
+			int r=ioctl(i2c1_fd,I2C_RDWR,&rdwr);
+			status=(r==2) ? 1 : 5;
+			if(r!=2){fprintf(stderr,"i2c%u rd %02x reg=%02x [%u] failed: %d (err=%d)\n",port,addr,reg,len,r,r<0 ? errno : 0);}
+		}
+	}else{
+		fprintf(stderr,"i2c%u rd %02x: unbridged (fd=%d)\n",port,addr,i2c1_fd);
+	}
+	((void (*)(uint32_t,uint32_t,uint32_t))cb)(status,addr,port);
+	return 1;
+}
+
 static void patch(uint32_t address,uintptr_t target){isi_thumb_redirect((void *)address,target);}
 void isi_sim_patches(void){
 	const unsigned char irq_entry[]={0xf8,0xb5,0x04,0x46,0x0d,0x46,0xfa,0x4f};
@@ -462,6 +556,7 @@ void isi_sim_patches(void){
 	patch(0xc62daea0,(uintptr_t)irq_register);patch(0xc62daefa,(uintptr_t)irq_enable);patch(0xc62daf16,(uintptr_t)irq_disable);
 	patch(0xc62da5a2,(uintptr_t)delay);
 	patch(0xc62d9bd4,(uintptr_t)sim_timer_create);patch(0xc62d9cd8,(uintptr_t)sim_timer_cancel);patch(0xc62d9da2,(uintptr_t)sim_timer_remaining);
+	patch(0xc62ed85c,(uintptr_t)hal_i2c_write);patch(0xc62ed9fc,(uintptr_t)hal_i2c_read);
 	if(!embedded_mode){patch(0xc628922e,(uintptr_t)owner_complete);patch(0xc6289548,(uintptr_t)transaction_complete);}
 }
 
@@ -540,8 +635,7 @@ static void gazoo_service(void){
 		trace_event(0x100|index);timing_note(0x300|index,0);
 		uint32_t handler=word(0xc6826f80+index*4);
 		if(!firmware_code(handler)){fatal("Gazoo SIM handler");}
-		((void (*)(void))(uintptr_t)handler)();
-		schedule_tasks();
+		run_irq((void (*)(void))(uintptr_t)handler);
 	}
 }
 
@@ -573,13 +667,51 @@ void isi_sim_attach(void){
 	const uint32_t initial_handlers[]={0xc628a548,0xc628a544,0xc628a534,0xc628a538,0xc628a540,0xc628a53c};
 	for(unsigned int i=0;i<6;i++){irq_register(0xb1+i,word(initial_handlers[i]));}
 
+	uint32_t parent=word(embedded_context),hsm=private_ram(parent,16) ? word(parent+12) : 0;
+	uint32_t hsm_state=private_ram(hsm,0x20) ? word(hsm) : 0;
+	uint8_t req_type=private_ram(hsm,0x20) ? *(uint8_t *)(hsm+0x1c) : 0;
+	if(hsm_state && (hsm_state&~1U)!=0xc6289a3a && (hsm_state&~1U)!=0xc6289b8e && (hsm_state&~1U)!=0xc6289b30){
+		if(req_type==0x10){
+			irq_register(0xb6,word(0xc628a0b8));
+			irq_register(0xb4,word(0xc628a0bc));
+			irq_register(0xb5,word(0xc628a0c0));
+		}else{
+			irq_register(0xb4,word(0xc628a0d8));
+		}
+	}
+
 	/* no ack here: only the pending timer irq's handler (c60f0b5c) moves the HAL on */
 	rx_tick_start(1);
-	fprintf(stderr,"SIM backend attached: context=%08x state=%u ready=%u idle=%u ms\n",embedded_context,word(embedded_context+0x30),word(embedded_context+0x78),idle_ms);
+	fprintf(stderr,"SIM backend attached: context=%08x state=%u ready=%u hsm=%08x req=%02x b4=%08x idle=%u ms\n",embedded_context,word(embedded_context+0x30),word(embedded_context+0x78),hsm_state,req_type,handlers[3],idle_ms);
+}
+
+static void jack_service(void){
+	static uint64_t start_us,polled;static int plugged;
+	uint64_t now=now_us();
+	static int enabled=-1;
+	if(enabled<0){const char *jack=getenv("ISI_JACK");enabled=!jack || strcmp(jack,"0")!=0;}
+	if(!enabled || device<0 || jack_fd<0){return;}
+	if(!start_us){start_us=now;return;}
+	if(now-start_us<10000000 || now<active_until || (polled && now-polled<250000)){return;}
+	polled=now;
+	struct input_event ev[8];
+	while(read(jack_fd,ev,sizeof(ev))>0){}
+	unsigned char sw[(SW_MAX+7)/8]={0};
+	if(ioctl(jack_fd,EVIOCGSW(sizeof(sw)),sw)<0){return;}
+	int in=(sw[SW_HEADPHONE_INSERT/8]>>(SW_HEADPHONE_INSERT%8))&1;
+	if(in==plugged){return;}
+	plugged=in;
+	fprintf(stderr,"jack: %s\n",in ? "plugged" : "empty");
+	volatile uint8_t *in_irq=(volatile uint8_t *)0xc681a83c;
+	(*in_irq)++;
+	((void (*)(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t))0xc62da835)(0,1,0,0,0);
+	(*in_irq)--;
+	schedule_tasks();
 }
 
 void isi_sim_service(void){
 	if(!embedded_mode){return;}
+	jack_service();
 	uint64_t now=now_us();
 	static unsigned int most_logged;
 	if(last_service && now<active_until && now-last_service>worst_gap){worst_gap=now-last_service;worst_gap_at=now;}
@@ -666,7 +798,10 @@ void isi_sim_service(void){
 		}
 		if((pending&enabled&was_enabled&(1U<<i)) && handlers[i]){
 			timing_note(0x6b1+i,pending);
+			volatile uint8_t *in_irq=(volatile uint8_t *)0xc681a83c;
+			(*in_irq)++;
 			((void (*)(void))(uintptr_t)handlers[i])();
+			(*in_irq)--;
 			if(enabled&(1U<<i)){irq_control(0xb1+i,1);}
 			schedule_tasks();
 		}

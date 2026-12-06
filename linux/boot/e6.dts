@@ -268,6 +268,12 @@
 			compatible = "nokia,rapuyama-pwrkey";
 		};
 
+		/* 3.5 mm jack plug switch, gazoo adc 4 (rapuyama-jack.c) */
+		headphone-jack {
+			compatible = "nokia,rapuyama-jack";
+			nokia,adc-channel = <4>;
+		};
+
 		/* modem (CMT) link. drives the EM "awake" keepalive that stops the
 		 * random 50-210 s warm reset (rapuyama_modem.c). regs, in order:
 		 *   0 modem control region (swirq 0x280/4/8 + per-channel resets)

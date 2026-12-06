@@ -1078,6 +1078,7 @@ int main(int argc,char **argv){
 	image(argv[1],0xc6200000,0x40c000,1);image(argv[1],0xc6800000,0x44d000,0);image(argv[1],0xc6700000,0x8000,0);
 	region(0xc6033000,0x1000);isi_sim_clock_init();region(0xc6060000,0x1000);region(0xc6f00000,0x200000);
 	// c62dc880 (from an event handler) writes c6033088 and polls bit 4 of c603264c for up to 256 reads
+	region(0xc6031000,0x1000);
 	region(0xc6032000,0x1000);*(volatile uint32_t *)0xc603264c=0x10;
 	if(isi_sim_active()){image(argv[1],0xc60f0000,0x1000,1);if(isi_sim_map()){perror("SIM register page");return 1;}}
 	if(os_timer_test || synthetic || transmit || call_test || sim_backend_test || link){region(0xc6018000,0x4000);region(0xc6040000,0x1000);region(0x90c00000,0xbf000);}

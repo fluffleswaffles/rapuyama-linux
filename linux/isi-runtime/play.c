@@ -5,6 +5,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 static volatile sig_atomic_t stopped;
 static void stop(int sig)
 {
@@ -13,13 +14,16 @@ static void stop(int sig)
 }
 int main(int argc, char **argv)
 {
-    if (argc != 2)
+    const char *device = "default";
+    if (argc == 3 && (!strcmp(argv[1], "ring") || !strcmp(argv[1], "notification") || !strcmp(argv[1], "alarm")))
+        device = argv[1];
+    else if (argc != 2)
     {
-        fputs("usage: modem-play FILE.ogg\n", stderr);
+        fputs("usage: modem-play [ring|notification|alarm] FILE.ogg\n", stderr);
         return 2;
     }
     OggVorbis_File input;
-    if (ov_fopen(argv[1], &input) < 0)
+    if (ov_fopen(argv[argc - 1], &input) < 0)
     {
         fputs("cannot open Vorbis audio\n", stderr);
         return 1;
@@ -31,7 +35,7 @@ int main(int argc, char **argv)
         goto end;
     int channels = info->channels;
     long rate = info->rate;
-    int r = snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0);
+    int r = snd_pcm_open(&pcm, device, SND_PCM_STREAM_PLAYBACK, 0);
     if (r < 0)
     {
         fprintf(stderr, "ALSA: %s\n", snd_strerror(r));
