@@ -17,18 +17,18 @@ LinuxE5 starts from Symbian like an app and hands the phone over to Linux. Linux
 ## Install
 
 1. Charge the phone in Symbian.
-2. Copy `Image` and `e5.dtb` to the root of the memory card (E:\), and the userland folder `e5linux` next to them (see [The card session](#the-card-session)). Use a card reader or USB mass storage.
+2. Copy `Image` and `e5.dtb` to the root of the memory card (E:\), and the userland folder `e5linux-userland` next to them (see [The card session](#the-card-session)). Use a card reader or USB mass storage.
 3. Install `LinuxE5.sis` (open it from the card in the file manager). When the installer asks where, choose the **phone memory (C:)**, not the memory card.
 4. Start **LinuxE5** from the menu. The first start copies the WLAN firmware and the phone's MAC address out of its own ROM into `E:\linux\`. LinuxE5 waits 5 s, then Linux boots.
-5. Linux starts the session from `e5linux` on the card. If that folder can't be used, you get a shell on the screen instead.
+5. Linux starts the session from `e5linux-userland` on the card. If that folder can't be used, you get a shell on the screen instead.
 
 **Update**: copy the new `Image` and `e5.dtb` over the old ones. Reinstall `LinuxE5.sis` only when it changed.
 
-**Uninstall**: remove LinuxE5 in Symbian, then delete `Image`, `e5.dtb`, `e5linux` and the `E:\linux\` folder from the card.
+**Uninstall**: remove LinuxE5 in Symbian, then delete `Image`, `e5.dtb`, `e5linux-userland` and the `E:\linux\` folder from the card.
 
 ## The card session
 
-The device tree's boot arguments carry `e5.dir=e5linux`: the name of the folder on the card that holds the userland. At boot, `init.sh` runs `ui_session`:
+The device tree's boot arguments carry `e5.dir=e5linux-userland`: the name of the folder on the card that holds the userland. At boot, `init.sh` runs `ui_session`:
 
 1. waits for the WLAN file copy (the firmware and MAC from `E:\linux\`),
 2. mounts the card and binds it to `/card`, and the `e5.dir` folder to `/sd`,
@@ -40,7 +40,7 @@ If the folder or the script is missing, or the session can't start, `init.sh` fa
 E:\                          the card, /card in Linux
   Image, e5.dtb              loaded by LinuxE5
   linux\                     WLAN firmware and MAC, copied by LinuxE5
-  e5linux\                   /sd in Linux (e5.dir)
+  e5linux-userland\                   /sd in Linux (e5.dir)
     system\session\start-session.sh
     data\                    your settings and the saved network
 ```
@@ -49,7 +49,7 @@ User settings are kept on the card, so they survive a reboot. Everything else in
 
 ## Userland
 
-The launcher, task manager, terminal and the session scripts live in their own repository, which is included in this one as a submodule at `linux/e5-rapuyama-linux-userland` (the folder that is copied to the card as `e5linux`).
+The launcher, task manager, terminal and the session scripts live in their own repository, which is included in this one as a submodule at `linux/e5-rapuyama-linux-userland` (the folder that is copied to the card as `e5linux-userland`).
 
 Details of the launcher, task manager and terminal: [userland README](linux/e5-rapuyama-linux-userland/README.md).
 
@@ -72,7 +72,7 @@ Details of the launcher, task manager and terminal: [userland README](linux/e5-r
 - **Charging** under Linux. With the cable in, the battery reads "Not charging" and keeps draining. Charge in Symbian, then start Linux.
 - **Calls, SMS**, **mobile data**, **sound**, **camera**, **Bluetooth**, **suspend**.
 - **The real clock.** There is no RTC: the time is wrong until you set it. `wifi` no longer sets it over NTP (that made every connect slow), and TLS (so `apk`) fails until the clock is right. Set it by hand, for example `date -s` or BusyBox `ntpd -qn -p <server>`.
-- **Saving anything outside the card.** Only what is under `/sd` (`e5linux`) is kept.
+- **Saving anything outside the card.** Only what is under `/sd` (`e5linux-userland`) is kept.
 
 ## Using it
 
@@ -81,7 +81,7 @@ Details of the launcher, task manager and terminal: [userland README](linux/e5-r
 | `wifi scan`, then `wifi 2 'password'` | List the networks in range, connect to number 2 and save it. Or `wifi 'name' 'password'`. `wifi` = status (radio and power save state), `wifi off` / `wifi on`, `wifi forget` |
 | `wifi powersave on` / `off` | WLAN power save. Off by default, and "off" is remembered. "on" works without a saved network |
 | `apk add <package>` | Install from Alpine (needs `wifi` first, and a correct clock) |
-| `mntsd`, `umntsd` | Mount the card (it prefers the card that has `/e5linux`) on `/sd` and `/card`, unmount both |
+| `mntsd`, `umntsd` | Mount the card (it prefers the card that has `/e5linux-userland`) on `/sd` and `/card`, unmount both |
 | `brightness`, `brightness 40%`, `brightness up` | Screen brightness |
 | `blank 5`, `blank off` | Screen-off delay in minutes |
 | `cat /sys/class/power_supply/battery/capacity` | Battery %. Also `voltage_now`, `current_now` (uA, negative = discharging), `temp`, `status` |
@@ -142,7 +142,7 @@ The phone then gets an address in `10.42.0.0/24`, and the PC is `10.42.0.1`.
 | The installer refuses `LinuxE5.sis` (certificate or capability error) | The Install Server patch is not active. After a battery pull or reset, open RomPatcher+ and check that it is applied |
 | "No memory card (E:)." | Put a card in. LinuxE5 needs it |
 | "E:\Image missing." / "E:\e5.dtb missing." | Copy the files to the root of the card (not into a folder) |
-| A shell on the screen instead of the launcher | The session couldn't start: check that `e5linux\system\session\start-session.sh` exists on the card and that the card is FAT32. `dmesg` and the init log show why |
+| A shell on the screen instead of the launcher | The session couldn't start: check that `e5linux-userland\system\session\start-session.sh` exists on the card and that the card is FAT32. `dmesg` and the init log show why |
 | `wifi` says "no wlan0" | Start LinuxE5 once with the card in, it copies the WLAN firmware to `E:\linux\` (`dmesg \| grep wlan` shows why) |
 | `apk` fails with a TLS or certificate error | The clock is wrong: set it by hand (see [What doesn't work](#what-doesnt-work)) |
 | The network's name can't be typed (e.g. `’`) | `wifi scan`, then `wifi <number> 'password'` |

@@ -364,7 +364,7 @@ screen_shell() {
 	done
 }
 
-# e5-launcher as the phone's UI (cmdline e5.dir=<folder on the card>, e.g. e5linux).
+# e5-launcher as the phone's UI (cmdline e5.dir=<folder on the card>, e.g. e5linux-userland).
 # The folder is bind mounted on /sd, the whole card stays reachable on /card.
 # Its system/session/start-session.sh starts e5-taskd and the launcher.
 #   e6.rescuekey=<evdev code>  hold it 2 s: the task list (default 56)

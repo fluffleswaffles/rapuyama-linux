@@ -62,7 +62,7 @@
 		 * E5 power.dll has the same sequence) instead of nohlt = the cpu
 		 * spinning at full speed. fallback if it hangs: nohlt
 		 * consoleblank: screen off (panel sleep) 60 s after the last key */
-		bootargs = "earlycon=ramcon,0x1f000000 keep_bootcon console=tty0 console=ttyNULL fbcon=font:VGA8x8 consoleblank=60 loglevel=3 panic=10 e6.idle=1 clk_ignore_unused pd_ignore_unused cma=0 e6.usbsh e6.nogui e6.swd=1 e6.lowmem=2 e6.root=/dev/mmcblk0p2 e5.dir=e5linux e6.rescuekey=56 g_cdc.host_addr=02:e5:00:00:00:01 g_cdc.dev_addr=02:e5:00:00:00:02";
+		bootargs = "earlycon=ramcon,0x1f000000 keep_bootcon console=tty0 console=ttyNULL fbcon=font:VGA8x8 consoleblank=60 loglevel=3 panic=10 e6.idle=1 clk_ignore_unused pd_ignore_unused cma=0 e6.usbsh e6.nogui e6.swd=1 e6.lowmem=2 e6.root=/dev/mmcblk0p2 e5.dir=e5linux-userland e6.rescuekey=56 g_cdc.host_addr=02:e5:00:00:00:01 g_cdc.dev_addr=02:e5:00:00:00:02";
 	};
 
 	cpus {
@@ -219,6 +219,7 @@
 			compatible = "nokia,rapuyama-e5-rfbi";
 			reg = <0x20025800 0x100>, <0x20024800 0x200>;
 			clocks = <&cgc 0x18>;
+			interrupts = <146>;
 		};
 
 		/* qwerty 8x8 matrix, polled (rapuyama-e5-keypad.c, ekeyb.dll scan):
@@ -250,6 +251,14 @@
 		 * driver enables its clock.
 		 * second reg: gate 0x02 (res 0x0b EHwClkExtSysClk, the wl1251 ref
 		 * clock), a plain 1/0 reg (power_resources 0x800ab8f4/0x800ab970) */
+		/* CPU clock to 597 MHz before calibrate_delay (issue #5),
+		 * clk-rapuyama-e5-cpu.c: PLL0 window, then the cgc switch/lock regs */
+		cpu-clock@20032600 {
+			compatible = "nokia,rapuyama-e5-cpu-clock";
+			reg = <0x20032600 0x10>, <0x20033000 0x200>;
+		};
+
+
 		cgc: clock-controller@20032f00 {
 			compatible = "nokia,rapuyama-cgc";
 			reg = <0x20032f00 0x300>, <0x20020804 0x4>;
