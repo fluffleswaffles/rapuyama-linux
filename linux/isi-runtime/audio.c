@@ -3,6 +3,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
 #include <linux/phonet.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -18,6 +19,7 @@
 #include <time.h>
 #include <poll.h>
 #include <sys/file.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <dirent.h>
 #include <linux/input.h>
@@ -448,6 +450,7 @@ struct source
 	snd_pcm_t *pcm;
 	snd_ctl_t *ctl;
 	snd_ctl_elem_value_t *active;
+	int notify_fd;
 	int16_t prefetch[PREFETCH_FRAMES * 2];
 	unsigned pending, at;
 	int eof;
@@ -518,23 +521,51 @@ static void outputs_create(void)
 			snd_pcm_close(pcm);
 	}
 }
-static void outputs_sync(struct source *in)
+static int outputs_watch_open(void)
+{
+	char dir[512];
+	if (!config_dir(dir, sizeof(dir)))
+		return -1;
+	int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	if (inotify_add_watch(fd, dir, IN_CLOSE_WRITE | IN_MOVED_TO) < 0)
+	{
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+static void outputs_sync(struct source *in, int force)
 {
 	static double next;
 	static struct timespec seen;
 	static ino_t seen_ino;
 	static int synced;
+	int triggered = force;
+	if (in->notify_fd >= 0)
+	{
+		char evbuf[256];
+		ssize_t n;
+		while ((n = read(in->notify_fd, evbuf, sizeof(evbuf))) > 0)
+			triggered = 1;
+		if (!triggered && synced)
+			return;
+	}
+	else
+	{
+		if (!force && now() < next)
+			return;
+		next = now() + 0.5;
+	}
 	char path[512];
 	struct stat st = {0};
-	if (now() < next)
-		return;
-	next = now() + 0.025;
 	if (config_dir(path, sizeof(path)))
 	{
 		strncat(path, "/settings.conf", sizeof(path) - strlen(path) - 1);
 		stat(path, &st);
 	}
-	if (synced && st.st_ino == seen_ino && st.st_mtim.tv_sec == seen.tv_sec && st.st_mtim.tv_nsec == seen.tv_nsec)
+	if (!force && synced && st.st_ino == seen_ino && st.st_mtim.tv_sec == seen.tv_sec && st.st_mtim.tv_nsec == seen.tv_nsec)
 		return;
 	seen = st.st_mtim;
 	seen_ino = st.st_ino;
@@ -555,15 +586,108 @@ static void outputs_sync(struct source *in)
 			synced = 0;
 	}
 }
+/* the call screen's loudspeaker button: call_speaker in settings.conf. the call picks its own output,
+ * this only overrides it while speech is up: register, item 01, unregister */
+static int route_applied = -1;
+static void call_route(struct session *s)
+{
+	char value[8] = "0";
+	/* experimental: the modem died during the first test call with it in (2026-12-06), off unless call_route_test=1 */
+	if (!config_get("call_route_test", value, sizeof(value)) || strcmp(value, "1"))
+		return;
+	strcpy(value, "0");
+	if (!speech_active())
+	{
+		route_applied = -1;
+		return;
+	}
+	config_get("call_speaker", value, sizeof(value));
+	int want = atoi(value) != 0;
+	if (want == route_applied)
+		return;
+	if (route_applied < 0 && !want)
+	{
+		route_applied = 0;
+		return;
+	}
+	route_applied = want;
+	unsigned char reg[] = {0, 1, 0}, reply[256];
+	int n = exchange(s, 0x0b, reg, sizeof(reg), 1, reply);
+	if (n != 4 || !reply[2] || reply[3])
+	{
+		fputs("call route: audio server registration refused\n", stderr);
+		return;
+	}
+	s->app = reply[2];
+	unsigned char item = want ? 0x0d : jack_plugged() ? 0x34 : 0x00;
+	unsigned char control[] = {0x14, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x03, 0x08, 0x01, 0x00, 0x00, item, 0x00, 0x00};
+	int failed = audio_control(s, control, sizeof(control));
+	unsigned char body[] = {4, (unsigned char)s->app, 0};
+	n = exchange(s, 0x0b, body, sizeof(body), 5, reply);
+	if (n >= 4 && !reply[2] && !reply[3])
+		s->app = 0;
+	printf("CALL_ROUTE item01=%02x %s\n", item, failed ? "refused" : "set");
+	fflush(stdout);
+}
+static int wait_idle(struct session *s, struct source *in)
+{
+	snd_ctl_event_t *ev;
+	snd_ctl_event_alloca(&ev);
+	outputs_sync(in, 0);
+	while (!stopped && alive(s))
+	{
+		int active = playback_active(in);
+		if (active < 0)
+			return -1;
+		if (active && !speech_active())
+			return 1;
+		call_route(s);
+		int nctl = snd_ctl_poll_descriptors_count(in->ctl);
+		if (nctl < 0 || nctl > 6)
+			return -1;
+		struct pollfd pfds[8];
+		nctl = snd_ctl_poll_descriptors(in->ctl, pfds, (unsigned)nctl);
+		if (nctl < 0)
+			return -1;
+		int npfds = nctl;
+		int notify_idx = -1;
+		if (in->notify_fd >= 0)
+		{
+			notify_idx = npfds++;
+			pfds[notify_idx] = (struct pollfd){.fd = in->notify_fd, .events = POLLIN};
+		}
+		int r = poll(pfds, (nfds_t)npfds, active ? 250 : 1000);
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r < 0)
+			return -1;
+		if (notify_idx >= 0 && (pfds[notify_idx].revents & POLLIN))
+			outputs_sync(in, 0);
+		unsigned short revents = 0;
+		if (nctl > 0 && snd_ctl_poll_descriptors_revents(in->ctl, pfds, (unsigned)nctl, &revents) == 0 && (revents & POLLIN))
+		{
+			while (snd_ctl_read(in->ctl, ev) > 0)
+			{
+			}
+		}
+	}
+	return 0;
+}
 static int capture_block(struct source *in, int16_t *pcm)
 {
 	size_t done = 0;
-	outputs_sync(in);
+	outputs_sync(in, 0);
 	while (done < 240 && !stopped)
 	{
 		snd_pcm_sframes_t n = snd_pcm_readi(in->pcm, pcm + done * 2, 240 - done);
 		if (n == -EINTR)
 			continue;
+		/* fell behind (a busy modem during an incoming call): a short dropout, not the end of the stream */
+		if (n == -EPIPE && snd_pcm_prepare(in->pcm) == 0)
+		{
+			fputs("ALSA capture overrun, recovered\n", stderr);
+			continue;
+		}
 		if (n <= 0)
 		{
 			fprintf(stderr, "ALSA capture: %s\n", snd_strerror((int)n));
@@ -714,6 +838,8 @@ static int save_state(const char *boot, int owner, unsigned address, int clean)
 }
 int main(int argc, char **argv)
 {
+	/* above the shell (-5) so playback keeps up, below the modem runtime (-15) */
+	setpriority(PRIO_PROCESS, 0, -10);
 	if (argc == 2 && !strcmp(argv[1], "--self-test"))
 	{
 		selftest();
@@ -808,7 +934,7 @@ int main(int argc, char **argv)
 	if (map == MAP_FAILED)
 		fail("mmap");
 	unsigned char *ring = (unsigned char *)map + offset;
-	struct source in = {0};
+	struct source in = {.notify_fd = -1};
 	int r = snd_pcm_open(&in.pcm, "hw:E6Bridge,1,0", SND_PCM_STREAM_CAPTURE, 0);
 	if (r < 0)
 	{
@@ -835,17 +961,14 @@ int main(int argc, char **argv)
 		fputs(snd_strerror(r), stderr);
 		return 1;
 	}
-	if ((r = snd_pcm_start(in.pcm)) < 0)
-	{
-		fputs(snd_strerror(r), stderr);
-		return 1;
-	}
-	if (snd_ctl_open(&in.ctl, "hw:E6Bridge", 0) < 0 || snd_ctl_elem_value_malloc(&in.active) < 0)
+	if (snd_ctl_open(&in.ctl, "hw:E6Bridge", SND_CTL_NONBLOCK) < 0 || snd_ctl_elem_value_malloc(&in.active) < 0 ||
+		snd_ctl_subscribe_events(in.ctl, 1) < 0)
 		fail("ALSA control");
 	snd_ctl_elem_value_set_interface(in.active, SND_CTL_ELEM_IFACE_PCM);
 	snd_ctl_elem_value_set_device(in.active, 1);
 	snd_ctl_elem_value_set_subdevice(in.active, 0);
 	snd_ctl_elem_value_set_name(in.active, "PCM Slave Active");
+	in.notify_fd = outputs_watch_open();
 	f = fopen(STATE "/pid", "w");
 	if (!f)
 		fail("pid");
@@ -853,32 +976,25 @@ int main(int argc, char **argv)
 	if (fclose(f))
 		fail("pid write");
 	outputs_create();
+	outputs_sync(&in, 1);
 	printf("AUDIO_READY buffer=%08lx owner=%d mode=0 capture=%u\n", physical, s.owner, (unsigned)CAPTURE_FRAMES);
 	int result = 0;
 	while (!stopped && alive(&s))
 	{
-		in.pending = 0;
-		int n = capture_block(&in, in.prefetch);
-		if (!n)
-			break;
-		if (n < 0)
-		{
-			if (snd_pcm_prepare(in.pcm) < 0 || snd_pcm_start(in.pcm) < 0)
-			{
-				result = 1;
-				break;
-			}
-			continue;
-		}
-		int active = playback_active(&in);
-		if (active < 0)
+		int ready = wait_idle(&s, &in);
+		if (ready < 0)
 		{
 			result = 1;
 			break;
 		}
-		if (!active || speech_active())
-			continue;
-		in.pending = 240;
+		if (!ready)
+			break;
+		if (snd_pcm_prepare(in.pcm) < 0 || snd_pcm_start(in.pcm) < 0)
+		{
+			result = 1;
+			break;
+		}
+		in.pending = 0;
 		in.at = 0;
 		in.eof = 0;
 		in.frames = 0;
@@ -894,17 +1010,25 @@ int main(int argc, char **argv)
 			in.pending += 240;
 		}
 		if (result || stopped)
+		{
+			snd_pcm_drop(in.pcm);
 			break;
+		}
 		if (speech_active())
+		{
+			snd_pcm_drop(in.pcm);
 			continue;
+		}
 		if (save_state(boot, s.owner, address, 0))
 		{
+			snd_pcm_drop(in.pcm);
 			result = 1;
 			break;
 		}
 		media_level(&s);
 		if (dsp_control(&s, open_pcm, sizeof(open_pcm), 0x33, 4))
 		{
+			snd_pcm_drop(in.pcm);
 			keep_endpoint(&s);
 			result = 1;
 			break;
@@ -918,6 +1042,7 @@ int main(int argc, char **argv)
 			if (!dsp_control(&s, route_open, sizeof(route_open), 0x40, 2) && !audio_start(&s))
 				played = play(&s, ring, &in);
 		}
+		snd_pcm_drop(in.pcm);
 		if (cleanup(&s))
 		{
 			keep_endpoint(&s);
@@ -945,6 +1070,8 @@ int main(int argc, char **argv)
 			save_state(boot, s.owner, address, 1);
 	}
 	unlink(STATE "/pid");
+	if (in.notify_fd >= 0)
+		close(in.notify_fd);
 	snd_ctl_elem_value_free(in.active);
 	snd_ctl_close(in.ctl);
 	snd_pcm_close(in.pcm);

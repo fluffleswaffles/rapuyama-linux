@@ -57,7 +57,7 @@ if test -n "$child"; then
 	echo "restart $count: snapshot $child woken" > /tmp/modem-startup.log
 	setsid sh -c 'while kill -0 "$1" 2>/dev/null; do sleep 1;done; echo lost > /tmp/isasw.exit' sh "$child" < /dev/null > /dev/null 2>&1 &
 else
-	export ISI_RESTART=1 ISI_DEVICE_IMEI_FILE=/etc/rapuyama/imei ISI_IDLE_MS=20 ISI_OS_TIMERS=1 ISI_SIM_DEVICE=/dev/rapuyama-sim
+	export ISI_RESTART=1 ISI_DEVICE_IMEI_FILE=/etc/rapuyama/imei ISI_IDLE_MS=100 ISI_OS_TIMERS=1 ISI_SIM_DEVICE=/dev/rapuyama-sim
 	nohup setsid sh -c '
 		"$@" &
 		child=$!

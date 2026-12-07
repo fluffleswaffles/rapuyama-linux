@@ -106,7 +106,7 @@ link(){ dir "$(dirname "$1")"; echo "slink $1 $2 777 0 0"; }
 	for f in modem-ussd modem-callctl modem-sim rapuyama-haptics modem-play; do file "/usr/bin/$f" "$U/modem/$f"; done
 	R=/usr/libexec/rapuyama-modem
 	file $R/runtime "$U/modem/rapuyama-isi-runtime"
-	for f in modem-gprs modem-pcm doorbells sms-submit phonet-client-repo; do file "$R/$f" "$U/modem/$f"; done
+	for f in modem-gprs modem-pcm modem-watch doorbells sms-submit phonet-client-repo; do file "$R/$f" "$U/modem/$f"; done
 	file $R/modem-probe linux/isi-runtime/modem-probe
 	file $R/phonet-client "$BLOBS/phonet-client"
 	file $R/phonet-test "$BLOBS/phonet-client"
@@ -193,7 +193,7 @@ for v in e6:e6-vc-565-gpu-dma-mdi-idle e6-mdi:e6-vc-565-gpu-dma-mdi; do
 	node=/soc/i2c@20032500/charger@6b
 	fdtput "$dtb" "$node" nokia,em-control
 	fdtput -t i "$dtb" "$node" nokia,em-stat-gpios "$(fdtget -t u "$dtb" /soc/gpio@20031900 phandle)" 4 0
-	fdtput -t s "$dtb" /chosen bootargs "$(fdtget -t s "$dtb" /chosen bootargs) videocore.camera_probe=1"
+	fdtput -t s "$dtb" /chosen bootargs "$(fdtget -t s "$dtb" /chosen bootargs) videocore.camera_probe=1 e6.time=0000000000 e6.tz=+00000"
 done
 
 if [ -d work/e6cfw ]; then

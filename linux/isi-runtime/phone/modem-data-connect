@@ -21,10 +21,19 @@ test "$(id -u)" = 0
 read owner < "$owner_dir/isasw.pid"
 case "$owner" in ''|*[!0-9]*) exit 1;; esac
 healthy(){
+	pid=
 	test ! -e "$owner_dir/isasw.exit" &&
-	test "$(cat "$owner_dir/isasw.pid")" = "$owner" &&
+	read pid < "$owner_dir/isasw.pid" 2>/dev/null &&
+	test "$pid" = "$owner" &&
 	kill -0 "$owner" 2>/dev/null &&
 	case "$(readlink "$proc/$owner/exe")" in "$runtime"|"$runtime (deleted)") ;; *) false;; esac
+}
+healthy_fast(){
+	pid=
+	test ! -e "$owner_dir/isasw.exit" &&
+	read pid < "$owner_dir/isasw.pid" 2>/dev/null &&
+	test "$pid" = "$owner" &&
+	kill -0 "$owner" 2>/dev/null
 }
 healthy
 test -x "$lib/modem-gprs"
@@ -173,12 +182,22 @@ kill -0 "$client"
 printf 'owner=%s\ninterface=%s\naddress=%s/%s\ntable=%s\nresolver=%s\n' \
 	"$owner" "$iface" "$address" "$prefix" "$table" "$resolv" > "$state/ready"
 cat "$state/ready"
-counter(){ cat "$sysfs/$iface/statistics/$1" 2>/dev/null || true; }
-rx=$(counter rx_packets);tx=$(counter tx_packets);quiet=0;blind=
+rx=; read rx < "$sysfs/$iface/statistics/rx_packets" 2>/dev/null || true
+tx=; read tx < "$sysfs/$iface/statistics/tx_packets" 2>/dev/null || true
+quiet=0;blind=;tick=0
 while kill -0 "$client" 2>/dev/null; do
-	healthy
-	"$pause" 1
-	now_rx=$(counter rx_packets);now_tx=$(counter tx_packets)
+	tick=$((tick+1))
+	if test "$tick" -ge 5; then tick=0; healthy; else healthy_fast; fi
+	if test "$pause" = sleep; then
+		step=2
+		sleep 2 &
+		wait "$!" 2>/dev/null || true
+	else
+		step=1
+		"$pause" 1
+	fi
+	now_rx=; read now_rx < "$sysfs/$iface/statistics/rx_packets" 2>/dev/null || true
+	now_tx=; read now_tx < "$sysfs/$iface/statistics/tx_packets" 2>/dev/null || true
 	case "$now_rx$now_tx$rx$tx" in ''|*[!0-9]*)
 		if test "$stall" -gt 0 && test -z "$blind"; then
 			blind=1;echo "no packet counters in $sysfs/$iface/statistics: the stall watchdog is off" >&2
@@ -188,7 +207,7 @@ while kill -0 "$client" 2>/dev/null; do
 	if test "$now_rx" != "$rx"; then rx=$now_rx;tx=$now_tx;quiet=0;continue;fi
 	# idle time is not a stall: count only from the first packet sent since the last reply
 	if test "$now_tx" = "$tx"; then quiet=0;continue;fi
-	quiet=$((quiet+1))
+	quiet=$((quiet+step))
 	if test "$stall" -gt 0 && test "$quiet" -ge "$stall" && test $((now_tx-tx)) -ge 3; then
 		echo "no downlink for ${quiet}s while $((now_tx-tx)) packets went out: ending the session" >&2
 		exit 3

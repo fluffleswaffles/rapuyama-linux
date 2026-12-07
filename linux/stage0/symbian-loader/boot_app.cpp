@@ -183,6 +183,41 @@ static TInt Stream(RRunBlob& aDev, const TDesC& aName, TUint32 aBase, TUint8* aB
 	return (r==KErrNone) ? total : r;
 }
 
+// where the digits of a bootargs placeholder sit in the dtb, or <0
+static TInt ArgOffset(const TDesC& aName, const TDesC8& aArg){
+	RFile f;
+	TInt r=f.Open(gFs, aName, EFileRead);
+	if(r!=KErrNone){return r;}
+	TInt size=0;
+	f.Size(size);
+	TUint8* b=(TUint8*)User::Alloc(size);
+	if(!b){f.Close(); return KErrNoMemory;}
+	TPtr8 p(b, 0, size);
+	r=f.Read(p);
+	f.Close();
+	TInt at=(r==KErrNone) ? p.Find(aArg) : r;
+	User::Free(b);
+	return (at>=0) ? at+aArg.Length() : at;
+}
+
+// e6.time=0000000000 e6.tz=+00000 get Symbian's clock (utc seconds) and utc offset, linux has no rtc
+static void StampTime(RRunBlob& aDev, TInt aTimeAt, TInt aTzAt){
+	TTime now;
+	now.UniversalTime();
+	TTimeIntervalSeconds secs;
+	TBuf8<16> v;
+	if(aTimeAt>=0 && now.SecondsFrom(TTime(TDateTime(1970, EJanuary, 0, 0, 0, 0, 0)), secs)==KErrNone){
+		v.Format(_L8("%010u"), (TUint)secs.Int());
+		aDev.LoadChunk(KDtbOff+aTimeAt, v.Ptr(), 10);
+	}
+	TInt off=User::UTCOffset().Int();
+	if(aTzAt>=0){
+		v.Format(_L8("%c%05d"), off<0 ? '-' : '+', off<0 ? -off : off);
+		aDev.LoadChunk(KDtbOff+aTzAt, v.Ptr(), 6);
+	}
+	Lf(_L8("time %u tz %d (at %d %d)\n"), (TUint)secs.Int(), off, aTimeAt, aTzAt);
+}
+
 #ifdef RB_CALIB
 // phase calibration, read only (EControlSnoopPoll, no smc, no hooks).
 // phase 1: watch securitykext's request descriptor for <window> s and log every
@@ -345,6 +380,7 @@ GLDEF_C TInt E32Main(){
 	TInt dsz=Stream(dev, KDtb, KDtbOff, buf);
 	Lf(_L8("dtb stream=%d\n"), dsz);
 	User::Free(buf);
+	TInt timeAt=ArgOffset(KDtb, _L8("e6.time=")),tzAt=ArgOffset(KDtb, _L8("e6.tz="));
 
 	if(zsz<=0 || dsz<=0){
 		L(_L8("missing zImage/dtb on E: -- aborting\n"));
@@ -430,6 +466,7 @@ GLDEF_C TInt E32Main(){
 			return KErrCancel;
 		}
 	}
+	StampTime(dev, timeAt, tzAt);
 	L(_L8("about-to-Boot (one-way)\n"));
 	gLog.Close(); gFs.Close();
 	r=dev.Boot(KZOff, KDtbOff, 0xFFFFFFFFu, 0); // never returns on success

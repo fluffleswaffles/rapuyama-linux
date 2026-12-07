@@ -16,18 +16,49 @@ mnt=/run/rapuyama-card
 tmp=${MODEM_TMP:-/tmp}
 spool="$tmp/modem-captures"
 boot=$(cut -c1-8 /proc/sys/kernel/random/boot_id 2>/dev/null || echo boot)
+last_status= waiter=
 send(){ PHONET_LOCAL_OBJECT=0xac "$lib/phonet-test" --send "$@" 2>/dev/null | tail -n 1; }
-status(){ printf '%s\n' "$*" > "$state/health.new" && mv "$state/health.new" "$state/health"; }
-log(){ printf '%s %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" >> "$tmp/modem-health.log"; }
+status(){
+	test "$*" = "$last_status" && return 0
+	last_status= waiter=$*
+	printf '%s\n' "$*" > "$state/health.new" && mv "$state/health.new" "$state/health"
+}
+log(){ read up rest < /proc/uptime; printf '%s %s\n' "$up" "$*" >> "$tmp/modem-health.log"; }
 alive(){ test ! -e "$tmp/isasw.exit" && kill -0 "$owner" 2>/dev/null; }
-now(){ read up rest < /proc/uptime; echo "${up%.*}"; }
-irq(){ awk -v n="$1" '$NF==n {s+=$2} END{print s+0}' /proc/interrupts; }
+now_sec=
+read_now(){ read up rest < /proc/uptime; now_sec=${up%.*}; }
+now(){ read_now; echo "$now_sec"; }
+irq_val=0
+read_irq(){
+	irq_val=0
+	while read -r num cnt rest; do
+		case "$rest" in *" $1") irq_val=$((irq_val + cnt));; esac
+	done < /proc/interrupts
+}
 # 00 home, 01 roaming, 08 rf off; anything else is not registered
-registration(){ send c8 0000 | sed -n 's/.*res c8: 42 01 00 [0-9a-f][0-9a-f] 00 04 \([0-9a-f][0-9a-f]\) .*/\1/p'; }
+reg_val=
+read_registration(){
+	reg_val=
+	if test -r "$state/reg"; then
+		read -r rts rv < "$state/reg" 2>/dev/null || { rts=; rv=; }
+		if test -n "$rts" && test "$((now_sec - rts))" -ge 0 && test "$((now_sec - rts))" -lt 25; then
+			test "$rv" != "-" && reg_val=$rv
+			return 0
+		fi
+	fi
+	reg_val=$(send c8 0000 | sed -n 's/.*res c8: 42 01 00 [0-9a-f][0-9a-f] 00 04 \([0-9a-f][0-9a-f]\) .*/\1/p')
+}
 # an unanswered query is not a call: a dead modem answers nothing
 in_call(){ reply=$(send c9 0df0011c040200); test -n "$reply" && ! printf '%s\n' "$reply" | grep -Eq 'res c9: 42 0e f0 01 08 04 02 01[[:space:]]*$'; }
 mtc_state(){ send 15 020000 | sed -n 's/.*res 15: 42 65 \([0-9a-f][0-9a-f]\) .*/\1/p'; }
-setting(){ sed -n "s/^$1=//p" "$settings" 2>/dev/null | head -n 1; }
+setting_val=
+read_setting(){
+	setting_val=
+	test -r "$settings" || return 0
+	while IFS='=' read -r k v; do
+		if test "$k" = "$1"; then setting_val=$v; return 0; fi
+	done < "$settings"
+}
 
 memory(){
 	grep ' rw-p 00000000 00:00 0 ' "/proc/$owner/maps" 2>/dev/null | while read range rest; do
@@ -92,6 +123,7 @@ restart(){
 # modem-boot stops this when the runtime exits: the capture must still happen then
 finish(){
 	trap - 0 HUP INT TERM
+	test -n "$waiter" && kill "$waiter" 2>/dev/null || true
 	alive && exit 0
 	test -e "$state/restarting" && exit 0
 	log "owner $owner gone"
@@ -101,25 +133,35 @@ finish(){
 	exit 0
 }
 trap finish 0 HUP INT TERM
-good=$(now) since=$(now) ever=0 ours=0 cycles=0 next=0 rx=$(irq rapuyama-mdi-rx) stalled=0
+read_now; good=$now_sec since=$now_sec ever=0 ours=0 cycles=0 next=0
+read_irq rapuyama-mdi-rx; rx=$irq_val stalled=0
 status watching
 log "watching owner $owner, grace ${grace}s"
 while alive; do
-	sleep "$period"
-	test "$(setting modem_health)" = 0 && { status off; continue; }
-	t=$(now)
-	rx2=$(irq rapuyama-mdi-rx)
+	sleep "$period" &
+	waiter=$!
+	wait "$waiter" 2>/dev/null || true
+	waiter=
+	alive || break
+	read_setting modem_health
+	test "$setting_val" = 0 && { status off; continue; }
+	read_now; t=$now_sec
+	read_irq rapuyama-mdi-rx; rx2=$irq_val
 	if test "$rx2" = "$rx"; then stalled=$((stalled+period));else stalled=0;fi
 	rx=$rx2
 	test "$stalled" -ge 120 && test "$stalled" -lt $((120+period)) && { log "dsp quiet for ${stalled}s"; capture dsp-quiet; }
-	r=$(registration)
+	read_registration; r=$reg_val
 	case "$r" in 00|01) ;; *) good=$t;;esac
 	case "$r" in
 	00|01) since=$t;ever=1;ours=0;cycles=0;next=0;status ok
-		test "$t" -ge $((good+1800)) && test "$(cat "$state/restarts" 2>/dev/null || echo 0)" != 0 && { echo 0 > "$state/restarts";good=$t; }
-		snap=$(cat "$tmp/isasw-snap.pid" 2>/dev/null || true)
-		if ! { test -n "$snap" && kill -0 "$snap" 2>/dev/null; } && test "$(setting modem_snapshot)" != 0 && ! in_call; then
-			log "$(modem-snapshot 2>&1)"
+		restarts=0; test -r "$state/restarts" && read -r restarts < "$state/restarts" 2>/dev/null || true
+		test "$t" -ge $((good+1800)) && test "$restarts" != 0 && { echo 0 > "$state/restarts";good=$t; }
+		snap=; test -r "$tmp/isasw-snap.pid" && read -r snap < "$tmp/isasw-snap.pid" 2>/dev/null || true
+		if ! { test -n "$snap" && kill -0 "$snap" 2>/dev/null; }; then
+			read_setting modem_snapshot
+			if test "$setting_val" != 0 && ! in_call; then
+				log "$(modem-snapshot 2>&1)"
+			fi
 		fi
 		continue;;
 	08) if test "$(mtc_state)" = 0a; then
@@ -127,7 +169,8 @@ while alive; do
 		since=$t;stalled=0;status "rf off";continue
 	fi;;
 	esac
-	test "$ever" = 1 || test "$(cat "$state/restarts" 2>/dev/null || echo 0)" != 0 || { status "not registered yet ($r)"; continue; }
+	restarts=0; test -r "$state/restarts" && read -r restarts < "$state/restarts" 2>/dev/null || true
+	test "$ever" = 1 || test "$restarts" != 0 || { status "not registered yet ($r)"; continue; }
 	down=$((t-since))
 	test "$down" -ge "$grace" || { status "unregistered ${down}s ($r)"; continue; }
 	test "$t" -ge "$next" || continue

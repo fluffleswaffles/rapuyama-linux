@@ -8,9 +8,23 @@ case "$owner" in ''|*[!0-9]*) exit 2;; esac
 state=/run/rapuyama-modem
 session=/run/rapuyama-data
 settings=${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/yamashell/settings.conf
-child= apn= clock= delay=10
-setting(){ sed -n "s/^$1=//p" "$settings" 2>/dev/null | head -n 1; }
-status(){ printf '%s\n' "$*" > "$state/data.new" && mv "$state/data.new" "$state/data"; }
+settings_dir=${settings%/*}
+mkdir -p "$settings_dir" 2>/dev/null || true
+child= apn= clock= delay=10 last_status= waiter=
+# pure-shell setting lookup (no sed/head forks in the 2 s poll loop)
+setting_val=
+read_setting(){
+	setting_val=
+	test -r "$settings" || return 0
+	while IFS='=' read -r k v; do
+		if test "$k" = "$1"; then setting_val=$v; return 0; fi
+	done < "$settings"
+}
+status(){
+	test "$*" = "$last_status" && return 0
+	last_status=$*
+	printf '%s\n' "$*" > "$state/data.new" && mv "$state/data.new" "$state/data"
+}
 alive(){ test ! -e /tmp/isasw.exit && kill -0 "$owner" 2>/dev/null; }
 # modem-boot writes "uptime percent rat" every 10 s; rat is 2 or 3 only while registered
 registered(){
@@ -24,28 +38,58 @@ stop(){
 	wait "$child" 2>/dev/null
 	child=
 }
-finish(){ trap - 0 HUP INT TERM; stop; status off; exit 0; }
+finish(){ trap - 0 HUP INT TERM; test -n "$waiter" && kill "$waiter" 2>/dev/null; stop; status off; exit 0; }
 trap finish 0 HUP INT TERM
-# the next attempt waits, but a setting turned off still takes effect within 2 s
+wait_cfg(){
+	if test -x /usr/libexec/rapuyama-modem/modem-watch && test -d "$settings_dir"; then
+		/usr/libexec/rapuyama-modem/modem-watch --wait-config "$owner" "$settings_dir" "$1" &
+		waiter=$!
+		wait "$waiter" 2>/dev/null || true
+		waiter=
+	else
+		sleep "$1" &
+		waiter=$!
+		wait "$waiter" 2>/dev/null || true
+		waiter=
+	fi
+}
+# wakes immediately on settings.conf change (inotify), or after timeout
 pause(){
 	left=$1
-	while test "$left" -gt 0 && alive && test "$(setting mobile_data)" = 1; do sleep 2; left=$((left - 2)); done
+	while test "$left" -gt 0 && alive; do
+		read_setting mobile_data
+		test "$setting_val" = 1 || break
+		step=$left
+		test "$step" -le 10 || step=10
+		wait_cfg "$step"
+		left=$((left - step))
+	done
 }
 status off
 while alive; do
-	if test "$(setting mobile_data)" != 1; then
-		stop; status off; delay=10; sleep 2; continue
+	read_setting mobile_data
+	if test "$setting_val" != 1; then
+		stop; status off; delay=10; wait_cfg 30; continue
 	fi
 	if test -n "$child" && kill -0 "$child" 2>/dev/null; then
 		if test -e "$session/ready"; then
-			status "connected $(sed -n 's/^address=\(.*\)\/.*/\1/p' "$session/ready")"
+			addr=
+			while IFS='=' read -r k v; do
+				if test "$k" = address; then addr=${v%%/*}; break; fi
+			done < "$session/ready"
+			status "connected $addr"
 			delay=10
 			# no rtc: without this https fails on every boot
 			if test -z "$clock" && timeout 30 ntpd -n -q -p pool.ntp.org > /dev/null 2>&1; then clock=1; fi
+			# a new access point takes effect on the next session
+			read_setting apn
+			if test "$setting_val" != "$apn"; then stop; delay=0; fi
+			wait_cfg 10; continue
 		fi
 		# a new access point takes effect on the next session
-		if test "$(setting apn)" != "$apn"; then stop; delay=0; fi
-		sleep 2; continue
+		read_setting apn
+		if test "$setting_val" != "$apn"; then stop; delay=0; fi
+		wait_cfg 1; continue
 	fi
 	if test -n "$child"; then
 		wait "$child" 2>/dev/null
@@ -57,11 +101,12 @@ while alive; do
 		continue
 	fi
 	# modem-data-connect keeps its lock when cleanup was incomplete: never paper over that
-	if test -d "$session/lock"; then status failed; sleep 2; continue; fi
+	if test -d "$session/lock"; then status failed; wait_cfg 10; continue; fi
 	# an attempt before registration only fails; waiting for it is not a failure
-	if ! registered; then status waiting; sleep 2; continue; fi
+	if ! registered; then status waiting; wait_cfg 2; continue; fi
 	rm -rf "$session"
-	apn=$(setting apn)
+	read_setting apn
+	apn=$setting_val
 	set --
 	if test -n "$apn"; then
 		case "$apn" in *[!A-Za-z0-9._-]*) status failed; sleep 2; continue;; esac

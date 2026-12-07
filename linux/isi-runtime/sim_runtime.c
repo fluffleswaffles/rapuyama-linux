@@ -609,9 +609,10 @@ static void trace_event(uint32_t what){
 
 static void gazoo_service(void){
 	static uint64_t failed_since,polled;
-	/* each pass costs two irqs-off CBUS transfers: every pass only while the SIM timer runs */
+	/* each pass costs two irqs-off CBUS transfers: every pass while the SIM timer runs, 10 ms while active, 100 ms idle */
 	uint64_t now=now_us();
-	if(!sim_timer_due && polled && now-polled<10000){return;}
+	uint64_t interval=now<active_until ? 10000 : 100000;
+	if(!sim_timer_due && polled && now-polled<interval){return;}
 	polled=now;
 	struct isi_sim_pmic status={.device=2,.reg=1},mask={.device=2,.reg=3};
 	if(pmic_io(&status) || pmic_io(&mask)){

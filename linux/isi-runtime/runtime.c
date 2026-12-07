@@ -961,20 +961,35 @@ static int snapshot(void){
 	return 0;
 }
 
+static uint64_t monotonic_ms(void){
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC,&ts);
+	return (uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
+}
+
 static int live(int backend,int probe_dev,int probe_res){
 	void *(*allocate)(unsigned)=(void *)0xc62c8027;
 	void (*send_packet)(void *)=(void *)0xc6252ba7;
 	static unsigned char frame[65541];
+	uint64_t active_until=monotonic_ms()+2000;
 	if(probe_dev>=0){
 		unsigned char message[]={0x15,probe_dev,0x6c,probe_res,6,0,0,0xa1,1,0xf0,0x12,0};
 		void *p=allocate(sizeof(message));if(!p){return 1;}
 		memcpy(p,message,sizeof(message));alarm(2);send_packet(p);alarm(0);
 	}
 	for(unsigned round=0;probe_dev<0 || round<100;round++){
-		struct pollfd wait[3]={{.fd=mdi,.events=POLLIN|POLLPRI},{.fd=backend,.events=POLLIN},{.fd=isi_sim_fd(),.events=POLLIN}};
+		int tx_pending=forwarded!=(*(volatile uint32_t *)0xc601bce0&31);
+		struct pollfd wait[3]={
+			{.fd=mdi,.events=POLLIN|POLLPRI|(tx_pending ? POLLOUT : 0)},
+			{.fd=backend,.events=POLLIN},
+			{.fd=isi_sim_fd(),.events=POLLIN},
+		};
 		unsigned int timeout=isi_sim_embedded() ? isi_sim_timeout() : 100;
 		if(os_timer_live && isi_os_timer_wait()<timeout){timeout=isi_os_timer_wait();}
+		if(tx_pending){timeout=1;}
+		else if(timeout>20 && monotonic_ms()<active_until){timeout=20;}
 		if(poll(wait,isi_sim_embedded() ? 3 : backend>=0 ? 2 : 1,(int)timeout)<0 && errno!=EINTR){return 1;}
+		if(wait[0].revents || wait[1].revents || tx_pending){active_until=monotonic_ms()+2000;}
 		alarm(2);
 		isi_kasumi_watch_rearm();
 		if(isi_sim_embedded() || os_timer_live || sbif_attached){firmware_services();}
@@ -989,7 +1004,9 @@ static int live(int backend,int probe_dev,int probe_res){
 				isi_trace_record(3,NULL,frame,n);
 				void *p=allocate(n);if(!p){return 1;}
 				memcpy(p,frame,n);send_packet(p);
+				if(isi_sim_embedded() || os_timer_live || sbif_attached){firmware_services();}
 				if(mdi_pump()){return 1;}
+				active_until=monotonic_ms()+2000;
 			}
 		}
 		if(drain(backend)){return 1;}

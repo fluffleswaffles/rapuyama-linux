@@ -29,3 +29,7 @@ clang --target=armv6-alpine-linux-musleabihf -march=armv6kz -mfloat-abi=hard \
 	-mfpu=vfp --sysroot="$SYSROOT" --ld-path=/usr/bin/arm-linux-gnu-ld \
 	-static -O2 -Wall -Wextra -Werror -DSMS_LIBRARY -o "$OUT/phonet-client-repo" "$HERE/phonet_client.c" \
 	"$HERE/sms_client.c" "$HERE/isi_client.c" "$HERE/isi_text.c"
+clang --target=armv6-alpine-linux-musleabihf -march=armv6kz -mfloat-abi=hard \
+	-mfpu=vfp --sysroot="$SYSROOT" --ld-path=/usr/bin/arm-linux-gnu-ld \
+	-static -O2 -Wall -Wextra -Werror -o "$OUT/modem-watch" "$HERE/modem_watch.c" \
+	"$HERE/isi_client.c" "$TOP/linux/yamashell/apps/common/calls.c"

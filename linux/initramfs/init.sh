@@ -27,6 +27,21 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root TERM=vt100 PS1='e6:\w# '
 export LANG=C.UTF-8
 hostname e6
 
+# no rtc: e6bfix writes Symbian's clock (utc seconds at the handoff) and utc offset into the bootargs
+t=$(sed -n 's/.*e6\.time=0*\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
+if [ "${t:-0}" -gt 0 ]; then
+	read up _ < /proc/uptime
+	date -u -s "@$((t+${up%.*}))" > /dev/null
+fi
+tz=$(sed -n 's/.*e6\.tz=\([-+]\)0*\([0-9][0-9]*\).*/\1 \2/p' /proc/cmdline)
+if [ -n "$tz" ]; then
+	set -- $tz
+	h=$(($2/3600)) m=$(printf %02d $(($2%3600/60)))
+	# posix offsets count west: utc+1 is <+0100>-1:00
+	export TZ="<$1$(printf %02d $h)$m>$([ "$1" = + ] && echo - || echo +)$h:$m"
+	set --
+fi
+
 log() { echo "e6: $*" > /dev/kmsg; }
 
 # the "alive" heartbeat is written by the kernel straight into ramcon now
