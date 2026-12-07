@@ -5,6 +5,8 @@
 
 **A Linux bring-up for the RapuYama hardware platform replacing Symbian at runtime.**
 
+[**Join us on Telegram!**](https://t.me/+6vKq4FpqX_JhYjk6)
+
 This project takes over the phone from a running Symbian installation, hands control to an ARM Linux kernel, and brings up the RapuYama application SoC.
 It combines Symbian-side loaders and hardware probes, reverse engineering of Nokia's firmware, and experimental Linux drivers.
 
