@@ -3,8 +3,8 @@
 #   browser [dillo|links] [url]     (default: dillo, lite.duckduckgo.com)
 # Needs X (see /etc/X11/xorg.conf.d/10-e5.conf) and dillo or links-graphics.
 # Keys in X = the console layers (/etc/e5.xkb from tools/e5-xkb.py): sym =
-# printed symbols, fn = the Fn layer for one key, right soft key = Ctrl for
-# one key (rsk+L address, rsk+Q quit in dillo). Pointer: Mail toggles
+# printed symbols, fn = the Fn layer for one key, left soft key = Ctrl for
+# one key (lsk+L address, lsk+Q quit in dillo). Pointer: Mail toggles
 # pointer mode (XKB MouseKeys), then the navi key moves the pointer and Enter
 # (= navi centre) clicks; off, the keys are plain arrows/Enter.
 # E5_PTR_STEP = pointer step in pixels (default 2).

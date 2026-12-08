@@ -112,7 +112,7 @@ Two layers on top of the printed letters, the same in the console and in X:
 | `,` `.` | F11, F12 |
 | Navi up, down, left, right | Page Up, Page Down, Home, End |
 
-Front keys: left soft key = Esc, Home = Alt (for the next key), call key = Tab, right soft key = Ctrl (for the next key), red end key = screen off/on. In X, Mail toggles pointer mode (see [Graphical browser](#graphical-browser)).
+Front keys: left soft key = Ctrl (for the next key), Home = Alt (for the next key), call key = Tab, right soft key = Esc (back, as in Symbian), red end key = screen off/on. In X, Mail toggles pointer mode (see [Graphical browser](#graphical-browser)).
 
 ### WLAN
 
@@ -180,7 +180,7 @@ apk add xorg-server xf86-input-evdev xinit font-misc-misc dillo font-dejavu link
 
 | Key | In X |
 | --- | --- |
-| Right soft key | Ctrl for the next key: rsk+L address bar, rsk+Q quit (Dillo) |
+| Left soft key | Ctrl for the next key: lsk+L address bar, lsk+Q quit (Dillo) |
 | Mail | Pointer mode on/off |
 | Navi key | Arrows; in pointer mode it moves the pointer (`E5_PTR_STEP`, default 2 pixels per step, accelerating while held) |
 | Enter, navi centre | Enter; in pointer mode a left click |
@@ -201,13 +201,13 @@ apk add sway foot font-dejavu seatd eudev
 
 | Key (sway) | Does |
 | --- | --- |
-| Right soft key, then Enter | New terminal |
-| Right soft key, then q | Close the window |
-| Right soft key, then arrows | Move the focus |
-| Right soft key, then e / s / t | Split direction / stacked / tabbed |
-| Right soft key, then f | Fullscreen |
-| Right soft key, then . or , | Next / previous workspace |
-| Right soft key, then x | Back to the console |
+| Left soft key, then Enter | New terminal |
+| Left soft key, then q | Close the window |
+| Left soft key, then arrows | Move the focus |
+| Left soft key, then e / s / t | Split direction / stacked / tabbed |
+| Left soft key, then f | Fullscreen |
+| Left soft key, then . or , | Next / previous workspace |
+| Left soft key, then x | Back to the console |
 
 The sway config is `/etc/xdg/e5/sway.conf`, read at every `wayland sway` (edit it there; the `#@DEPTH@` line is filled in for 16 bpp). `wayland help` lists the keys too.
 

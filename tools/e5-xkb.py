@@ -6,7 +6,7 @@ installed as /etc/xkb/symbols/e5) for weston's keymap_layout=e5.
 The same layers as the console (e5-kmap.py, table in e5_keys.py), as XKB
 levels: 1 base, 2 Shift, 3 Sym (ISO_Level3_Latch: held or one-shot), 5 Fn
 (one-shot latch, no lock). X-only front keys (design 2.3, option A): the
-right soft key is a one-shot Ctrl, Mail toggles pointer mode (MouseKeys);
+left soft key is a one-shot Ctrl, Mail toggles pointer mode (MouseKeys);
 the arrows move the pointer and Enter clicks while it is on.
 @STEP@ = pointer step in pixels, filled in by e5-browser.sh.
 usage: e5-xkb.py <out.xkb> [<out.symbols>]
@@ -72,7 +72,7 @@ xkb_keymap {
 			actions[Group1] = [ LatchMods(modifiers=LevelFive,clearLocks) ] };
 		// sym: the printed symbols, held or one-shot
 		key <RALT> { type[Group1] = "ONE_LEVEL", symbols[Group1] = [ ISO_Level3_Latch ] };
-		// right soft key: Ctrl for one key
+		// left soft key: Ctrl for one key
 		key <LWIN> { type[Group1] = "ONE_LEVEL", symbols[Group1] = [ Control_L ],
 			actions[Group1] = [ LatchMods(modifiers=Control,clearLocks) ] };
 		// mail: pointer mode on/off
@@ -104,7 +104,7 @@ xkb_symbols "basic" {
 		actions[Group1] = [ LatchMods(modifiers=LevelFive,clearLocks) ] };
 	// sym: the printed symbols, held or one-shot
 	key <RALT> { type[Group1] = "ONE_LEVEL", symbols[Group1] = [ ISO_Level3_Latch ] };
-	// right soft key: Ctrl for one key
+	// left soft key: Ctrl for one key
 	key <LWIN> { type[Group1] = "ONE_LEVEL", symbols[Group1] = [ Control_L ],
 		actions[Group1] = [ LatchMods(modifiers=Control,clearLocks) ] };
 	// mail: no pointer mode under weston

@@ -8,10 +8,10 @@
 #   apk add weston weston-backend-drm weston-shell-desktop foot font-dejavu seatd eudev
 #   apk add sway foot font-dejavu seatd eudev
 # sway: wlroots draws with pixman (WLR_RENDERER), 16 bpp kernel = the config
-# gets render_bit_depth 6; Ctrl+x (right soft key, x) exits.
+# gets render_bit_depth 6; Ctrl+x (left soft key, x) exits.
 # (foot pulls ncurses-terminfo, its TERM=foot entry)
 # Keys: the e5 layers as a layout (/etc/xkb/symbols/e5, from tools/e5-xkb.py):
-# sym = printed symbols, fn = the Fn layer, one key each; the right soft key
+# sym = printed symbols, fn = the Fn layer, one key each; the left soft key
 # is Ctrl for one key. Not in weston: pointer mode (Mail), the arrows stay
 # arrows. No touch screen, no pointer.
 # Exiting foot (Ctrl+D) ends weston and returns to the console.
@@ -39,7 +39,7 @@ help | -h | --help)
 	echo "Not preinstalled: $APK."
 	echo "For sway: $APK_SWAY."
 	echo "Keys: sym = printed symbols, Fn layer for one key, the"
-	echo "right soft key is Ctrl for one key. No pointer or touch."
+	echo "left soft key is Ctrl for one key. No pointer or touch."
 	echo "Runs seatd (screen, keys) and udevd (keypad) meanwhile;"
 	echo "LIBSEAT_BACKEND=<name> picks another seat backend."
 	exit 0

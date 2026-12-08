@@ -12,7 +12,7 @@ xkb_symbols "basic" {
 		actions[Group1] = [ LatchMods(modifiers=LevelFive,clearLocks) ] };
 	// sym: the printed symbols, held or one-shot
 	key <RALT> { type[Group1] = "ONE_LEVEL", symbols[Group1] = [ ISO_Level3_Latch ] };
-	// right soft key: Ctrl for one key
+	// left soft key: Ctrl for one key
 	key <LWIN> { type[Group1] = "ONE_LEVEL", symbols[Group1] = [ Control_L ],
 		actions[Group1] = [ LatchMods(modifiers=Control,clearLocks) ] };
 	// mail: no pointer mode under weston

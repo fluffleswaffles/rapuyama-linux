@@ -3,8 +3,8 @@
 
 Layers (kernel keymap modifier bits): shift 1, altgr 2 (= Sym), ctrl 4, alt 8,
 ctrlr 128 (= the Fn layer: the arrow key, one-shot, layout B in e5_keys.py).
-Sym: held or one-shot (SAltGr). Right softkey: one-shot Ctrl. Menu: one-shot
-Alt. Mail: Sym lock. Call: Tab. Left softkey: Esc. Keycodes must match the
+Sym: held or one-shot (SAltGr). Left softkey: one-shot Ctrl. Menu: one-shot
+Alt. Mail: Sym lock. Call: Tab. Right softkey: Esc (back). Keycodes must match the
 linux,keymap in linux/boot/e5.dts and stay < 128 (busybox NR_KEYS).
 usage: e5-kmap.py <out.kmap>
 """
@@ -31,11 +31,11 @@ FIXED = {
     42: 0x700,   # shift
     100: 0xc01,  # sym (KEY_RIGHTALT): SAltGr, held or one-shot
     29: 0x702,   # ctrl key (dead on the test phone)
-    125: 0xc02,  # right softkey (KEY_LEFTMETA): one-shot Control
+    125: 0xc02,  # left softkey (KEY_LEFTMETA): one-shot Control
     56: 0xc03,   # menu (KEY_LEFTALT): one-shot Alt
     58: 0xa01,   # mail (KEY_CAPSLOCK): AltGr_Lock = sym lock
     15: 0x009,   # call (KEY_TAB): Tab
-    1: 0x01b,    # left softkey (KEY_ESC): Esc
+    1: 0x01b,    # right softkey (KEY_ESC): Esc
     ENTER: 0x201,
     103: 0x603, 108: 0x600, 105: 0x601, 106: 0x602,  # up down left right
 }
