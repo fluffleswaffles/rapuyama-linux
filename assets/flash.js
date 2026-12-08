@@ -46,7 +46,7 @@ function refresh(){
 	$("cfw-note").textContent=!mod ? "The e6cfw module couldn't be loaded." :
 		$("opt-core").checked ? "Not with core only." :
 		fw && fw.core!==mod.core ? "Needs core "+mod.core+", this firmware has "+(fw.core ?? "an unknown one")+"." :
-		"Boot menu with Linux, and Linux updates. Only ROFS2 is changed.";
+		"Boot menu with Linux, and Linux updates. Patches ROFS2 (and unlocks ROFS2 in stock core if needed).";
 	const uda=fw?.plan.slots.some(({slot})=>slot==="CNT1");
 	$("opt-clean").disabled ||= Boolean(fw) && !uda;
 	if($("opt-clean").disabled && !busy){$("opt-update").checked=true;}
@@ -97,7 +97,7 @@ async function pickFirmware(){
 	$("fw-error").textContent="";
 	$("fw-summary").hidden=true;
 	$("fw-rows").replaceChildren();
-	const entries=[...$("fw-files").files].filter((f)=>/\.(fpsx|fpx)$/i.test(f.name)).map((f)=>({name: f.name, blob: f}));
+	const entries=[...$("fw-files").files].filter((f)=>/\.(fpsx|fpx)$/i.test(f.name) && !/emmc|memorycard/i.test(f.name)).map((f)=>({name: f.name, blob: f}));
 	refresh();
 	if(!$("fw-files").files.length){return;}
 	$("fw-reading").hidden=false;
@@ -179,7 +179,7 @@ async function flash(){
 		let entries=fw.entries, plan=fw.plan;
 		if($("opt-cfw").checked){
 			const c=await cookFolder(entries, mod, {keep: $("opt-splash").checked ? ["splash"] : [], signal, onStatus: say});
-			log(json({step: "cfw", core: c.core, added: c.report.added, replaced: c.report.replaced, kept: c.report.kept, previous: c.report.previous}));
+			log(json({step: "cfw", core: c.core, coreUnlocked: Boolean(c.coreUnlocked), added: c.report.added, replaced: c.report.replaced, kept: c.report.kept, previous: c.report.previous}));
 			entries=c.entries;
 			say("checking the cooked firmware");
 			plan=await buildFlashPlan(entries, {signal});
