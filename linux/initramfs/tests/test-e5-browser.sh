@@ -28,6 +28,37 @@ run() {
 }
 argv_has() { case " $(cat "$T/xinit.argv" 2>/dev/null) " in *" $1 "*) ;; *) no "xinit argv lacks '$1': $(cat "$T/xinit.argv" 2>/dev/null)" ;; esac; }
 argv_lacks() { case " $(cat "$T/xinit.argv" 2>/dev/null) " in *" $1 "*) no "xinit argv has '$1'" ;; esac; }
+# launcher session: a listening e5-taskd socket + an e5-taskd stub that logs its argv
+taskd_setup() {
+	printf '#!/bin/sh\necho "$*" > "%s/taskd.argv"\n' "$T" > "$T/bin/e5-taskd"
+	chmod +x "$T/bin/e5-taskd"
+	python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$T/taskd.sock"
+}
+run_session() {
+	printf '#!/bin/sh\n' > "$T/bin/links"; chmod +x "$T/bin/links"
+	out=$(PATH="$T/bin:$PATH" SYS="$T/sys" BINDIR="$T/bin" LOG="$T/x.log" TASKD_SOCK="$T/taskd.sock" "$@" $SH "$I/e5-browser.sh" links http://e.x 2>&1)
+	rc=$?
+}
+t_session_as_task() {
+	setup session_as_task; taskd_setup
+	run_session env
+	check $rc = 0
+	[ "$(cat "$T/taskd.argv" 2>/dev/null)" = "-L -W -T Browser -e E5_BROWSER_TASK=1 -- $I/e5-browser.sh links http://e.x" ] || no "e5-taskd argv: $(cat "$T/taskd.argv" 2>/dev/null)"
+	check ! -f "$T/xinit.argv"
+}
+t_session_task_runs_x() {
+	setup session_task_runs_x; taskd_setup
+	run_session env E5_BROWSER_TASK=1
+	check ! -f "$T/taskd.argv"
+	argv_has http://e.x; argv_has vt2
+}
+t_no_session_runs_x() {
+	setup no_session_runs_x
+	printf '#!/bin/sh\necho "$*" > "%s/taskd.argv"\n' "$T" > "$T/bin/e5-taskd"; chmod +x "$T/bin/e5-taskd"
+	run_session env
+	check ! -f "$T/taskd.argv"
+	argv_has http://e.x
+}
 
 t_syntax_busybox() {
 	command -v busybox > /dev/null || { echo "  (no busybox on this PC, skipped)"; return; }

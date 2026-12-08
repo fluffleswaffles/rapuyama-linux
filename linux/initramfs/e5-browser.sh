@@ -61,5 +61,15 @@ done
 # (also an old fbdev kernel without the e5_display module)
 depth=24
 [ "$(cat "$SYS/module/e5_display/parameters/rgb565" 2>/dev/null)" = Y ] && depth=16
+# inside JigokuMaster's launcher session (e5.dir): its e5-taskd keeps the
+# console in graphics mode with switching locked, and the kernel won't leave
+# it, so X waited for vt2 for good. Started as a task (e5-taskd -L) the
+# console is made leavable first, the front app (the terminal) is paused and
+# comes back when the browser ends. TASKD, TASKD_SOCK: test overrides
+TASKD=${TASKD:-e5-taskd}
+if [ -z "$E5_BROWSER_TASK" ] && [ -S "${TASKD_SOCK:-/tmp/e5-taskd.sock}" ] && command -v "$TASKD" > /dev/null; then
+	echo "starting $app in X as a task (about 30 s)..."
+	exec "$TASKD" -L -W -T Browser -e E5_BROWSER_TASK=1 -- "$0" "$app" "$url"
+fi
 echo "starting $app in X (about 30 s)..."
 exec xinit "$0" --session "$bin" "$@" -- :0 vt2 -nolisten tcp -depth $depth > "$LOG" 2>&1
