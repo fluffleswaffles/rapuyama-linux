@@ -75,7 +75,9 @@ log() { echo "$dev: $*" > /dev/kmsg; }
 # the "alive" heartbeat is written by the kernel straight into ramcon now
 # (mach-rapuyama, every 10 s), so it no longer floods the console
 
-log "init.sh v8 (usb shell + weston, tty1 shell as fallback)${E6_ROOT:+, on the sd rootfs}"
+# SD helpers (mntsd, umntsd, sdrun) as functions, also for the interactive shells
+[ -r /etc/sdtools.sh ] && { . /etc/sdtools.sh; export ENV=/etc/sdtools.sh; }
+log "init.sh v9 (usb shell + weston, ui session or tty1 shell)${E6_ROOT:+, on the sd rootfs}"
 
 # keep the diagnostic command across switch_root without modifying the card
 if [ -r /etc/e6-check.sh ] && [ -z "$E6_ROOT" ]; then
@@ -137,10 +139,37 @@ log "swap: $(grep -v ^Filename /proc/swaps | awk '{printf "%s %s kB, ", $1, $3}'
 # reboot / poweroff / halt typed in the shell: busybox signals pid 1 (TERM =
 # reboot, USR2 = poweroff, USR1 = halt), and pid 1 is this script. stop
 # everything, sync, then do it for real. reboot = warm reset back to symbian
+# the card is unmounted first (FAT has no journal; the ui session keeps it
+# mounted read-write). with every process dead nothing holds it busy; a mount
+# that still refuses is remounted read-only (flushes it, clears the dirty bit)
+unmount_cards() {
+	sync
+	grep '^/dev/mmcblk' /proc/mounts | while read -r src mp rest; do
+		if [ "$mp" = / ]; then
+			mount -o remount,ro / 2>/dev/null
+			continue
+		fi
+		ok=
+		for try in 1 2 3; do
+			umount "$mp" 2>/dev/null && { ok=1; break; }
+			sleep 1
+		done
+		if [ -n "$ok" ]; then
+			log "unmounted $mp"
+		elif mount -o remount,ro "$mp" 2>/dev/null; then
+			log "$mp was busy, left read-only"
+		else
+			log "can't unmount $mp"
+		fi
+	done
+}
 shutdown_to() {
 	log "$1 requested"
 	kill -TERM -1 2>/dev/null
 	sleep 1
+	kill -KILL -1 2>/dev/null
+	sleep 1
+	unmount_cards
 	sync
 	"$1" -f
 }
@@ -293,8 +322,8 @@ fb_test() {
 	fi
 }
 
-# shell on the phone's own screen (fbcon = tty1) + keypad. respawns on exit
-screen_shell() {
+# screen + keypad setup shared by the tty1 shell and the ui session
+screen_prep() {
 	n=0
 	while [ ! -c /dev/tty1 ] && [ "$n" -lt 10 ]; do
 		n=$((n + 1))
@@ -325,6 +354,11 @@ screen_shell() {
 	# light (gazoo-pwm0) to fb0: the console blank (consoleblank=) turns
 	# both off, any key turns them on
 	[ "$dev" = e5 ] && echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null
+}
+
+# shell on the phone's own screen (fbcon = tty1) + keypad. respawns on exit
+screen_shell() {
+	[ -n "$SCREEN_PREPPED" ] || screen_prep
 	# E5 sd rootfs: through busybox login, which resets the SIGINT that
 	# this background job leaves ignored (else ^C does nothing)
 	e5sh=sh
@@ -350,6 +384,47 @@ to_kmsg() {
 	while IFS= read -r l; do
 		echo "$1: $l" > /dev/kmsg
 	done
+}
+
+# JigokuMaster's e5-launcher userland as the phone's UI (cmdline
+# e5.dir=<folder on the card>, e.g. e5linux-userland; github.com/JigokuMaster/
+# e5-rapuyama-linux-userland). The folder is bind mounted on /sd, the whole
+# card stays reachable on /card. Its system/session/start-session.sh starts
+# e5-taskd and the launcher.
+#   e6.rescuekey=<evdev code>  hold it: the task list (default 56 = the Menu
+#   key, 0.5 s; the hold time is set in the list's last row)
+# No folder on the card, Power > Exit in the menu or 5 quick crashes in a row:
+# the tty1 shell, as before.
+mount_e5dir() {
+	# already bound (the session was started before)
+	[ -f /sd/system/session/start-session.sh ] && return 0
+	[ -d "/sd/$1" ] || mntsd > /dev/null 2>&1
+	[ -f "/sd/$1/system/session/start-session.sh" ] || return 1
+	mkdir -p /card
+	mount -o bind /sd /card && mount -o bind "/sd/$1" /sd
+}
+
+ui_session() {
+	# e5_wlan_files mounts the same card read-only in the background; a second
+	# mount of that device with the other ro/rw state fails ("Can't mount, would
+	# change RO state"). wait for it to finish (it unmounts again) before mntsd
+	n=0
+	while [ "$dev" = e5 ] && [ ! -e /tmp/.wlan_files_done ] && [ "$n" -lt 30 ]; do
+		n=$((n + 1))
+		sleep 1
+	done
+	if ! mount_e5dir "$1"; then
+		log "ui: can't start from $1 on the card, tty1 shell instead"
+		screen_shell
+		return
+	fi
+	screen_prep
+	SCREEN_PREPPED=1
+	rk=$(sed -n 's/.*e6\.rescuekey=\([^ ]*\).*/\1/p' /proc/cmdline)
+	log "ui session on tty1 ($1)"
+	MENU_KEY=${rk:-56} sh /sd/system/session/start-session.sh 2>&1 | to_kmsg session
+	log "ui session ended, shell on tty1"
+	screen_shell
 }
 
 # weston with seatd, if it dies right away again with libseat noop
@@ -396,7 +471,7 @@ gui() {
 if grep -q e6.usbsh /proc/cmdline; then
 	usb_shell &
 	[ "$dev" = e5 ] && [ -x /bin/e5-dhcp ] && usb_net &
-	[ "$dev" = e5 ] && { e5_wlan_files; e5_mobile_start; wlan_net; } &
+	[ "$dev" = e5 ] && { e5_wlan_files; : > /tmp/.wlan_files_done; e5_mobile_start; wlan_net; } &
 	# after the test pattern, else the pattern lands on top of the shell.
 	# e6.nogui on the cmdline = straight to the screen shell
 	{
@@ -406,7 +481,12 @@ if grep -q e6.usbsh /proc/cmdline; then
 				sleep 1
 			done
 		fi
-		screen_shell
+		e5dir=$(sed -n 's/.*e5\.dir=\([^ ]*\).*/\1/p' /proc/cmdline)
+		if [ -n "$e5dir" ]; then
+			ui_session "$e5dir"
+		else
+			screen_shell
+		fi
 	} &
 	# stay pid 1. wait returns on a signal, so the traps above run right away
 	while true; do

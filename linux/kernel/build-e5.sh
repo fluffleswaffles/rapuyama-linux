@@ -59,6 +59,7 @@ file /bin/e5-dhcp $I/e5-dhcp.sh 755 0 0
 file /bin/brightness $I/e5-brightness.sh 755 0 0
 file /bin/blank $I/e5-blank.sh 755 0 0
 file /etc/e5-welcome $I/e5-welcome 644 0 0
+file /etc/sdtools.sh $I/sdtools.sh 644 0 0
 LIST
 	alpine_list >> "$KOUT/initramfs.list"
 	"$KSRC/scripts/config" --file "$KOUT/.config" --set-str INITRAMFS_SOURCE "$KOUT/initramfs.list"

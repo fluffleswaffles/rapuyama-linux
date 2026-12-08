@@ -9,11 +9,29 @@
 #   wifi '<name>' '<password>'  save the network (WPA/WPA2) + connect now
 #   wifi <number> '<password>'  the same for network <number> of the last
 #                             scan (exact name, also ones you can't type)
-#   wifi on                   connect the saved network now
-#   wifi off                  disconnect (it connects again at boot)
+#   wifi on                   radio on, connect the saved network (if any)
+#   wifi off                  disconnect, radio off (the ui session keeps it off)
 #   wifi forget               delete the saved network
-conf=/etc/wpa_supplicant/wpa_supplicant.conf
+#   wifi powersave [on|off]   show / set the radio's power save (default off:
+#                             the wl1251 misses beacons with it on)
+# in the ui session (card folder on /sd) the settings are kept in /sd/data;
+# a network saved in /etc before is still used until a new one is saved
+sysconf=/etc/wpa_supplicant/wpa_supplicant.conf
+conf=$sysconf
+psf=/etc/e5-wifi-powersave
+offf=/etc/e5-wifi-off        # exists = switched off by the user
+if [ -f /sd/system/session/start-session.sh ]; then
+	conf=/sd/data/wpa_supplicant.conf
+	psf=/sd/data/wifi-powersave
+	offf=/sd/data/wifi-off
+fi
+rconf=$conf                  # the one to read
+[ -f "$rconf" ] || rconf=$sysconf
 scanf=/tmp/e5-wifi-scan
+
+ps_saved() {
+	[ "$(cat "$psf" 2> /dev/null)" = on ] && echo on || echo off
+}
 
 stop() {
 	pkill -f 'udhcpc -i wlan0' 2>/dev/null
@@ -33,15 +51,16 @@ up() {
 		[ -r /etc/e5-wlan-mac ] && ip link set wlan0 address "$(cat /etc/e5-wlan-mac)"
 		ip link set wlan0 up || exit 1
 	fi
-	# wl1251 power save misses beacons (see init.sh wlan_net)
-	iw dev wlan0 set power_save off 2>/dev/null
+	rm -f "$offf"
+	# wl1251 power save misses beacons (see init.sh wlan_net): off unless chosen
+	iw dev wlan0 set power_save "$(ps_saved)" 2>/dev/null
 }
 
 connect() {
 	[ -e /sys/class/net/wlan0 ] || up
 	stop
 	up
-	out=$(wpa_supplicant -B -i wlan0 -c "$conf" 2>&1) || { echo "$out" >&2; exit 1; }
+	out=$(wpa_supplicant -B -i wlan0 -c "$rconf" 2>&1) || { echo "$out" >&2; exit 1; }
 	udhcpc -i wlan0 -b -S -t 5 -T 3 -A 10 -s /usr/share/udhcpc/default.script > /dev/null 2>&1
 	echo "connecting..."
 	n=0
@@ -53,7 +72,8 @@ connect() {
 	done
 	[ -n "$ip" ] || { echo "no address after 30 s (name/password? \`wifi\` shows the link)" >&2; exit 1; }
 	echo "connected, $ip"
-	# no rtc: the clock is 1970 until ntp, and apk (tls) fails before that
+	# no rtc: the clock is 1970 until ntp, and apk (tls) fails before that.
+	# only while it is still 1970: a set clock keeps connects fast
 	if [ "$(date +%Y)" -lt 2025 ]; then
 		echo "setting the clock..."
 		# at most 15 s: ntpd -q waits forever when no server answers
@@ -75,9 +95,11 @@ case "$1" in
 		;;
 	*) echo "not connected" ;;
 	esac
-	if [ -f "$conf" ]; then
-		name=$(sed -n 's/^# e5 name: //p' "$conf")
-		[ -n "$name" ] && echo "saved: $name" || sed -n 's/^[[:space:]]*ssid="\(.*\)"/saved: \1/p' "$conf"
+	ip link show wlan0 | grep -q '<.*UP' && echo "radio: on" || echo "radio: off"
+	echo "power save: $(ps_saved)"
+	if [ -f "$rconf" ]; then
+		name=$(sed -n 's/^# e5 name: //p' "$rconf")
+		[ -n "$name" ] && echo "saved: $name" || sed -n 's/^[[:space:]]*ssid="\(.*\)"/saved: \1/p' "$rconf"
 	else
 		echo "saved: none (wifi scan, then wifi <number> 'password')"
 	fi
@@ -108,21 +130,41 @@ scan)
 	echo "connect: wifi <number> 'password'"
 	;;
 on)
-	[ -f "$conf" ] || { echo "no saved network: wifi '<name>' '<password>'" >&2; exit 1; }
-	connect
+	if [ -f "$rconf" ]; then
+		connect
+	else
+		up
+		echo "on, no saved network (wifi scan)"
+	fi
 	;;
 off)
 	stop
 	ip link set wlan0 down 2>/dev/null
+	mkdir -p "${offf%/*}"
+	: > "$offf"
 	echo "off (wifi on: connect again)"
 	;;
 forget)
 	stop
-	rm -f "$conf"
+	rm -f "$conf" "$sysconf"
 	echo "saved network deleted"
 	;;
+powersave)
+	case "$2" in
+	"") echo "power save: $(ps_saved)"; exit 0 ;;
+	on|off) ;;
+	*) echo "usage: wifi powersave [on|off]" >&2; exit 1 ;;
+	esac
+	# apply first: a setting the driver refuses is not saved
+	if [ -e /sys/class/net/wlan0 ]; then
+		iw dev wlan0 set power_save "$2" || exit 1
+	fi
+	mkdir -p "${psf%/*}"
+	echo "$2" > "$psf" || exit 1
+	echo "power save $2"
+	;;
 *)
-	[ -n "$2" ] || { echo "usage: wifi scan | wifi <number> '<password>' | wifi '<name>' '<password>' | on | off | forget" >&2; exit 1; }
+	[ -n "$2" ] || { echo "usage: wifi scan | wifi <number> '<password>' | wifi '<name>' '<password>' | on | off | forget | powersave on|off" >&2; exit 1; }
 	mkdir -p "${conf%/*}"
 	ssid="$1" hex= name="$1"
 	case "$1" in
@@ -145,6 +187,7 @@ forget)
 	   if [ -n "$hex" ]; then echo "$out" | sed -e '/^[[:space:]]*#psk=/d' -e "s/^\([[:space:]]*\)ssid=.*/\1ssid=$hex/"
 	   else echo "$out" | sed '/^[[:space:]]*#psk=/d'; fi
 	 } > "$conf.tmp") && mv "$conf.tmp" "$conf" || exit 1
+	rconf=$conf
 	connect
 	;;
 esac
