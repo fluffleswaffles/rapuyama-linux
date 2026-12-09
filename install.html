@@ -54,28 +54,28 @@
                 <div class="col-md-4">
                     <article class="card h-100 device" data-device="e5">
                         <div class="bg-light d-flex align-items-center justify-content-center" style="height: 240px;">
-                            <img src="assets/e5.png" alt="" width="98" height="187" class="off">
+                            <img src="assets/e5.png" alt="" width="98" height="187">
                         </div>
                         <div class="card-body d-flex flex-column">
                             <div class="d-flex align-items-center gap-2 mb-3">
                                 <h3 class="card-title h5 mb-0">Nokia E5</h3>
-                                <span class="badge rounded-pill text-bg-secondary">Not yet</span>
+                                <span class="badge rounded-pill text-bg-warning">Beta</span>
                             </div>
-                            <button class="btn btn-outline-secondary mt-auto" disabled>Not available yet</button>
+                            <button class="btn btn-outline-primary mt-auto" data-pick="e5">Select</button>
                         </div>
                     </article>
                 </div>
                 <div class="col-md-4">
                     <article class="card h-100 device" data-device="e7">
                         <div class="bg-light d-flex align-items-center justify-content-center" style="height: 240px;">
-                            <img src="assets/e7.png" alt="" width="98" height="187" class="off">
+                            <img src="assets/e7.png" alt="" width="98" height="187">
                         </div>
                         <div class="card-body d-flex flex-column">
                             <div class="d-flex align-items-center gap-2 mb-3">
                                 <h3 class="card-title h5 mb-0">Nokia E7</h3>
-                                <span class="badge rounded-pill text-bg-secondary">Not yet</span>
+                                <span class="badge rounded-pill text-bg-warning">Beta</span>
                             </div>
-                            <button class="btn btn-outline-secondary mt-auto" disabled>Not available yet</button>
+                            <button class="btn btn-outline-primary mt-auto" data-pick="e7">Select</button>
                         </div>
                     </article>
                 </div>
@@ -83,96 +83,245 @@
         </section>
 
         <div id="flasher" hidden>
-            <div class="card mb-4">
-                <div class="card-header">1. Phone</div>
-                <div class="card-body">
-                    <p>Connect the E6 with a USB cable while it's on, and pick <em>PC Suite</em></p>
-                    <button class="btn btn-primary" id="phone-connect">Connect phone</button>
-                    <span class="ms-2" id="phone-state">not connected</span>
-                    <div class="form-check mt-3">
-                        <input class="form-check-input" type="checkbox" id="dead-mode">
-                        <label class="form-check-label" for="dead-mode">The phone doesn't start (dead mode)</label>
-                    </div>
-                    <p class="form-text mb-0" id="dead-info" hidden>Dead mode skips the phone's backup data. Only use it if the phone doesn't boot!</p>
-                    <p class="text-danger mt-2 mb-0" id="phone-error"></p>
-                </div>
-            </div>
+            <ul class="nav nav-tabs mb-4" id="tool-tabs" role="tablist">
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link active" id="tab-flash" data-bs-toggle="tab" data-bs-target="#pane-flash" type="button" role="tab">
+                        <i class="bi bi-lightning-charge me-1"></i>Flash
+                    </button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link" id="tab-backup" data-bs-toggle="tab" data-bs-target="#pane-backup" type="button" role="tab">
+                        <i class="bi bi-shield-check me-1"></i>Backup
+                    </button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link" id="tab-service" data-bs-toggle="tab" data-bs-target="#pane-service" type="button" role="tab">
+                        <i class="bi bi-wrench me-1"></i>Service
+                    </button>
+                </li>
+            </ul>
 
-            <div class="card mb-4">
-                <div class="card-header">2. Firmware</div>
-                <div class="card-body">
-                    <p>Choose the folder with your RM-609 firmware</p>
-                    <input type="file" class="form-control" id="fw-files" webkitdirectory multiple>
-                    <p class="text-muted small mt-2 mb-0" id="fw-reading" hidden></p>
-                    <table class="table table-sm mt-3 mb-0" id="fw-summary" hidden>
-                        <tbody id="fw-rows"></tbody>
-                    </table>
-                    <p class="text-danger mt-2 mb-0" id="fw-error"></p>
-                </div>
-            </div>
-
-            <div class="card mb-4">
-                <div class="card-header">3. Options</div>
-                <div class="card-body">
-                    <div class="form-check">
-                        <input class="form-check-input" type="checkbox" id="opt-cfw">
-                        <label class="form-check-label" for="opt-cfw">Add e6cfw v<span id="cfw-version"></span></label>
-                        <div class="form-text" id="cfw-note"></div>
-                    </div>
-                    <div class="form-check mt-2">
-                        <input class="form-check-input" type="checkbox" id="opt-splash">
-                        <label class="form-check-label" for="opt-splash">Keep my boot animation</label>
-                    </div>
-                    <hr>
-                    <div class="form-check">
-                        <input class="form-check-input" type="radio" name="opt-mode" id="opt-update" checked>
-                        <label class="form-check-label" for="opt-update">Update: keep the apps and files on C:</label>
-                    </div>
-                    <div class="form-check">
-                        <input class="form-check-input" type="radio" name="opt-mode" id="opt-clean">
-                        <label class="form-check-label" for="opt-clean">Clean install: erase C:</label>
-                    </div>
-                    <details class="mt-3">
-                        <summary class="text-muted small">Advanced</summary>
-                        <div class="form-check mt-2">
-                            <input class="form-check-input" type="checkbox" id="opt-core">
-                            <label class="form-check-label" for="opt-core">Core only</label>
+            <div class="tab-content">
+                <div class="tab-pane fade show active" id="pane-flash" role="tabpanel">
+                    <div class="card mb-4">
+                        <div class="card-header">1. Phone</div>
+                        <div class="card-body">
+                            <p>Connect your <strong id="phone-label">Nokia E6</strong> with a USB cable while it's on, and pick <em>PC Suite</em></p>
+                            <button class="btn btn-primary" id="phone-connect">Connect phone</button>
+                            <span class="ms-2" id="phone-state">not connected</span>
+                            <div class="form-check form-switch mt-3">
+                                <input class="form-check-input" type="checkbox" role="switch" id="dead-mode">
+                                <label class="form-check-label" for="dead-mode">Phone won't turn on (dead mode)</label>
+                            </div>
+                            <p class="form-text mb-0" id="dead-info" hidden>Dead mode skips the normal backup. Only use it if the phone doesn't boot.</p>
+                            <p class="text-danger mt-2 mb-0" id="phone-error"></p>
                         </div>
-                    </details>
-                </div>
-            </div>
-
-            <div class="card mb-4">
-                <div class="card-header">4. Flash</div>
-                <div class="card-body">
-                    <p class="mb-2">Before you start:</p>
-                    <ul>
-                        <li>charge the battery to at least half</li>
-                        <li>don't unplug the cable until the phone has restarted</li>
-                        <li>a backup of the phone is downloaded first: allow multiple downloads and keep the files</li>
-                    </ul>
-                    <div class="form-check mb-3">
-                        <input class="form-check-input" type="checkbox" id="confirm">
-                        <label class="form-check-label" for="confirm">I know flashing can go wrong and leave the phone unusable.</label>
                     </div>
-                    <button class="btn btn-danger" id="flash" disabled>Flash phone</button>
-                    <button class="btn btn-outline-secondary" id="cancel" hidden>Cancel</button>
-                    <span class="text-muted small ms-2" id="flash-hint"></span>
 
-                    <div id="run" class="mt-4" hidden>
-                        <div class="progress" role="progressbar" aria-label="flash progress">
-                            <div class="progress-bar" id="bar" style="width: 0%"></div>
+                    <div class="card mb-4">
+                        <div class="card-header">2. Firmware</div>
+                        <div class="card-body">
+                            <p>Choose the folder with your <strong id="fw-rm">RM-609</strong> firmware</p>
+                            <input type="file" class="form-control" id="fw-files" webkitdirectory multiple>
+                            <p class="text-muted small mt-2 mb-0" id="fw-reading" hidden></p>
+                            <table class="table table-sm mt-3 mb-0" id="fw-summary" hidden>
+                                <tbody id="fw-rows"></tbody>
+                            </table>
+                            <p class="text-danger mt-2 mb-0" id="fw-error"></p>
                         </div>
-                        <p class="small mt-2 mb-0"><span id="status" role="status" aria-live="polite"></span> <span class="text-muted" id="percent"></span></p>
                     </div>
-                    <div class="alert mt-3 mb-0" id="result" hidden></div>
-                    <details class="mt-3" id="log-box" hidden>
-                        <summary class="text-muted small">Log</summary>
-                        <button class="btn btn-sm btn-outline-secondary mt-2" id="log-copy">Copy</button>
-                        <pre class="log mt-2" id="log"></pre>
-                    </details>
+
+                    <div class="card mb-4">
+                        <div class="card-header">3. Options</div>
+                        <div class="card-body">
+                            <div id="cfw-block">
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" role="switch" id="opt-cfw">
+                                    <label class="form-check-label" for="opt-cfw">Add e6cfw v<span id="cfw-version"></span></label>
+                                    <div class="form-text" id="cfw-note"></div>
+                                </div>
+                                <div class="form-check form-switch mt-2">
+                                    <input class="form-check-input" type="checkbox" role="switch" id="opt-splash">
+                                    <label class="form-check-label" for="opt-splash">Keep my boot animation</label>
+                                </div>
+                                <hr>
+                            </div>
+
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="opt-mode" id="opt-update" checked>
+                                <label class="form-check-label" for="opt-update">Update (keep apps and files on C:)</label>
+                            </div>
+                            <div class="form-check mt-1">
+                                <input class="form-check-input" type="radio" name="opt-mode" id="opt-clean">
+                                <label class="form-check-label" for="opt-clean">Clean install (erase C:)</label>
+                            </div>
+                            <div class="form-check mt-1">
+                                <input class="form-check-input" type="radio" name="opt-mode" id="opt-stock">
+                                <label class="form-check-label" for="opt-stock">Revert to stock</label>
+                            </div>
+                            <div class="form-check mt-1">
+                                <input class="form-check-input" type="radio" name="opt-mode" id="opt-rofs2">
+                                <label class="form-check-label" for="opt-rofs2">ROFS2 only (quick CFW update)</label>
+                            </div>
+
+                            <details class="mt-3">
+                                <summary class="text-muted small">Advanced</summary>
+                                <div class="mt-2 pt-2 border-top">
+                                    <div class="small text-muted mb-2">Partitions to flash</div>
+                                    <div class="d-flex flex-wrap gap-3 mb-3">
+                                        <div class="form-check form-switch">
+                                            <input class="form-check-input" type="checkbox" role="switch" id="slot-mcu" checked>
+                                            <label class="form-check-label" for="slot-mcu">Core</label>
+                                        </div>
+                                        <div class="form-check form-switch">
+                                            <input class="form-check-input" type="checkbox" role="switch" id="slot-ppm1" checked>
+                                            <label class="form-check-label" for="slot-ppm1">ROFS2</label>
+                                        </div>
+                                        <div class="form-check form-switch">
+                                            <input class="form-check-input" type="checkbox" role="switch" id="slot-ppm2" checked>
+                                            <label class="form-check-label" for="slot-ppm2">ROFS3</label>
+                                        </div>
+                                        <div class="form-check form-switch">
+                                            <input class="form-check-input" type="checkbox" role="switch" id="slot-cnt1">
+                                            <label class="form-check-label" for="slot-cnt1">User data (C:)</label>
+                                        </div>
+                                        <div class="form-check form-switch">
+                                            <input class="form-check-input" type="checkbox" role="switch" id="slot-eno" checked>
+                                            <label class="form-check-label" for="slot-eno">ENO</label>
+                                        </div>
+                                    </div>
+                                    <div class="d-flex align-items-center gap-2 mb-2">
+                                        <label class="form-label mb-0 small" for="opt-restart">After flashing:</label>
+                                        <select class="form-select form-select-sm w-auto" id="opt-restart">
+                                            <option value="normal">Normal mode</option>
+                                            <option value="local">Local mode</option>
+                                        </select>
+                                    </div>
+                                    <div class="form-check form-switch mt-2">
+                                        <input class="form-check-input" type="checkbox" role="switch" id="opt-boot-rpl" checked>
+                                        <label class="form-check-label" for="opt-boot-rpl">Back up certificates before erasing</label>
+                                    </div>
+                                    <div class="form-check form-switch mt-1">
+                                        <input class="form-check-input" type="checkbox" role="switch" id="opt-skip-backup">
+                                        <label class="form-check-label" for="opt-skip-backup">Skip normal backup (if you already saved one)</label>
+                                    </div>
+                                    <div class="form-check form-switch mt-1">
+                                        <input class="form-check-input" type="checkbox" role="switch" id="opt-core">
+                                        <label class="form-check-label" for="opt-core">Core only</label>
+                                    </div>
+                                </div>
+                            </details>
+                        </div>
+                    </div>
+
+                    <div class="card mb-4">
+                        <div class="card-header">4. Flash</div>
+                        <div class="card-body">
+                            <ul class="mb-3">
+                                <li>Charge the battery to at least half</li>
+                                <li>Don't unplug the cable until the phone restarts</li>
+                                <li>Allow multiple downloads so your backup saves</li>
+                            </ul>
+                            <div class="form-check mb-3">
+                                <input class="form-check-input" type="checkbox" id="confirm">
+                                <label class="form-check-label" for="confirm">I know flashing can go wrong and leave the phone unusable.</label>
+                            </div>
+                            <button class="btn btn-danger" id="flash" disabled>Flash phone</button>
+                            <button class="btn btn-outline-secondary" id="cancel" hidden>Cancel</button>
+                            <span class="text-muted small ms-2" id="flash-hint"></span>
+
+                            <div id="run" class="mt-4" hidden>
+                                <div class="progress" role="progressbar" aria-label="flash progress">
+                                    <div class="progress-bar" id="bar" style="width: 0%"></div>
+                                </div>
+                                <p class="small mt-2 mb-0"><span id="status" role="status" aria-live="polite"></span> <span class="text-muted" id="percent"></span></p>
+                            </div>
+                            <div class="alert mt-3 mb-0" id="result" hidden></div>
+                            <details class="mt-3" id="log-box" hidden>
+                                <summary class="text-muted small">Log</summary>
+                                <button class="btn btn-sm btn-outline-secondary mt-2" id="log-copy">Copy</button>
+                                <pre class="log mt-2" id="log"></pre>
+                            </details>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="tab-pane fade" id="pane-backup" role="tabpanel">
+                    <div class="card mb-4">
+                        <div class="card-header">Save a backup</div>
+                        <div class="card-body">
+                            <p class="mb-3">Save important phone data without flashing. Keep the downloaded files safe.</p>
+                            <div class="d-flex flex-wrap gap-2">
+                                <button class="btn btn-primary" id="bk-full"><i class="bi bi-download me-1"></i>Full backup</button>
+                                <button class="btn btn-outline-secondary" id="bk-pm">PM</button>
+                                <button class="btn btn-outline-secondary" id="bk-pp">PP</button>
+                                <button class="btn btn-outline-secondary" id="bk-rpl">Certificates (RPL)</button>
+                                <button class="btn btn-outline-secondary" id="bk-rpl-dead">Certificates (dead mode)</button>
+                                <button class="btn btn-outline-danger" id="bk-cancel" hidden>Cancel</button>
+                            </div>
+                            <details class="mt-3">
+                                <summary class="text-muted small">Options</summary>
+                                <div class="d-flex flex-wrap align-items-center gap-3 mt-2">
+                                    <div class="d-flex align-items-center gap-1">
+                                        <label class="small text-muted mb-0" for="bk-pm-start">PM range</label>
+                                        <input type="number" class="form-control form-control-sm" id="bk-pm-start" value="0" min="0" max="65535" style="width: 5.5rem;">
+                                        <span>–</span>
+                                        <input type="number" class="form-control form-control-sm" id="bk-pm-stop" value="999" min="0" max="65535" style="width: 5.5rem;">
+                                    </div>
+                                    <div class="form-check form-switch mb-0">
+                                        <input class="form-check-input" type="checkbox" role="switch" id="bk-rpl-ape">
+                                        <label class="form-check-label small" for="bk-rpl-ape">Include APE bank</label>
+                                    </div>
+                                </div>
+                            </details>
+                            <div class="alert mt-3 mb-0" id="bk-status" role="status" aria-live="polite" hidden></div>
+                        </div>
+                    </div>
+
+                    <div class="card mb-4">
+                        <div class="card-header">Restore PM / PP</div>
+                        <div class="card-body">
+                            <input type="file" class="form-control mb-3" id="rs-file" accept=".pm,.pp,.txt">
+                            <div class="form-check form-switch mb-3">
+                                <input class="form-check-input" type="checkbox" role="switch" id="rs-confirm">
+                                <label class="form-check-label" for="rs-confirm">I want to write this backup to my phone</label>
+                            </div>
+                            <div class="d-flex flex-wrap gap-2">
+                                <button class="btn btn-outline-primary" id="rs-check" disabled>Check file</button>
+                                <button class="btn btn-danger" id="rs-write" disabled>Restore to phone</button>
+                            </div>
+                            <div class="alert mt-3 mb-0" id="rs-status" role="status" aria-live="polite" hidden></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="tab-pane fade" id="pane-service" role="tabpanel">
+                    <div class="card mb-4">
+                        <div class="card-header">Phone info</div>
+                        <div class="card-body">
+                            <button class="btn btn-primary" id="srv-info"><i class="bi bi-phone me-1"></i>Read phone info</button>
+                            <table class="table table-sm mt-3 mb-0" id="srv-table" hidden>
+                                <tbody id="srv-rows"></tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="card mb-4">
+                        <div class="card-header">Switch mode</div>
+                        <div class="card-body">
+                            <p class="mb-3">Change your phone's current mode over USB (PC Suite connection).</p>
+                            <div class="d-flex flex-wrap gap-2">
+                                <button class="btn btn-outline-success" data-mode="normal">Normal mode</button>
+                                <button class="btn btn-outline-primary" data-mode="local">Local mode</button>
+                                <button class="btn btn-outline-secondary" data-mode="test">Test mode</button>
+                                <button class="btn btn-outline-warning" id="srv-flash">Flash mode</button>
+                            </div>
+                            <div class="alert mt-3 mb-0" id="srv-status" role="status" aria-live="polite" hidden></div>
+                        </div>
+                    </div>
                 </div>
             </div>
+
             <p class="small text-muted" id="loaders"></p>
         </div>
     </main>
@@ -194,7 +343,7 @@
                     </ol>
                 </div>
                 <div class="modal-footer">
-                    <button class="btn btn-outline-secondary" id="select-cancel">Stop flashing</button>
+                    <button class="btn btn-outline-secondary" id="select-cancel">Stop</button>
                     <button class="btn btn-primary" id="select-go">Select phone</button>
                 </div>
             </div>

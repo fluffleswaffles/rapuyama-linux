@@ -2,16 +2,32 @@
 const KEngine=new URL("../yamaflash/browser/", import.meta.url);
 const KTemplate=new URL("loaders/rapu-boot-template.json", KEngine);
 const KModules=["https://fluffywaffles.space:8443/yamaflash/e6cfw/", new URL("../e6cfw/", import.meta.url).href];
-const KNormal=0x032f, KRom=0x0106;
+const KRom=0x0106;
+const KDevices={
+	e6: {name: "Nokia E6", rm: "RM-609", pid: 0x032f, cfw: true},
+	e5: {name: "Nokia E5", rm: "RM-632", pid: 0x0380, cfw: false},
+	e7: {name: "Nokia E7", rm: "RM-626", pid: 0x0335, cfw: false},
+};
 const KParts={MCU: "Core", PPM1: "Language (ROFS2)", PPM2: "ROFS3", CNT1: "User data (C:)", ENO: "ENO"};
+const KSlots=["MCU", "PPM1", "PPM2", "CNT1", "ENO"];
+const KSlotIds={MCU: "slot-mcu", PPM1: "slot-ppm1", PPM2: "slot-ppm2", CNT1: "slot-cnt1", ENO: "slot-eno"};
 const $=(id)=>document.getElementById(id);
 const mb=(n)=>(n/1048576).toFixed(n<10485760 ? 1 : 0)+" MB";
 const json=(v)=>JSON.stringify(v, (_, x)=>typeof x==="bigint" ? x.toString() : x);
+const encoder=new TextEncoder();
 
-let requestNokiaDevice, IsiSession, deviceProfiles, rebootFromSymbian, symbianRoute, directFlash, buildFlashPlan;
-let cookFolder, coreVersion, fetchModule, backupNormalMode, loadRapuLoaders;
-let engine=null, phone=null, fw=null, mod=null, loaders=null, template=null, controller=null, lines=[];
+let clearQuarantine, requestNokiaDevice, IsiSession, dumpPm, dumpPp, restorePm, restorePp;
+let AdlSession, adlMediaRoute, certificateRows, dumpRpl;
+let backupFiles, mergeManifest, parsePm, parsePp;
+let deviceProfiles, rebootFromSymbian, symbianRoute;
+let directFlash, dumpRplBootMode, buildFlashPlan;
+let cookFolder, coreVersion, fetchModule, backupNormalMode, loadRapuLoaders, saveFile, selectFolderImages;
+
+let engine=null, activeDevice=null, phone=null, fw=null, mod=null, loaders=null, template=null, controller=null, lines=[];
 const modal=new bootstrap.Modal($("select-modal"));
+
+function dev(){return KDevices[activeDevice] ?? KDevices.e6;}
+function profile(){return deviceProfiles?.[activeDevice] ?? deviceProfiles?.e6;}
 
 function log(line){
 	lines.push(line);
@@ -21,22 +37,70 @@ function log(line){
 
 function say(text){$("status").textContent=text; log("[status] "+text);}
 
+function setAlert(id, kind, text){
+	const el=$(id);
+	if(!text){el.hidden=true; return;}
+	el.className="alert mt-3 mb-0 alert-"+kind;
+	el.textContent=text;
+	el.hidden=false;
+}
+
 function progress(f){
 	const p=Math.max(0, Math.min(100, Math.round(f*100)));
 	$("bar").style.width=p+"%";
 	$("percent").textContent=p+"%";
 }
 
-function cfwUsable(){return Boolean(mod && fw && fw.core===mod.core) && !$("opt-core").checked;}
+function selectedSlots(){
+	const present=fw ? new Set(fw.plan.slots.map(({slot})=>slot)) : null;
+	return KSlots.filter((s)=>{
+		if(!$(KSlotIds[s]).checked){return false;}
+		if(s==="ENO" && present && !present.has("ENO")){return false;}
+		return true;
+	});
+}
+
+function applyMode(mode){
+	const set=(slots)=>{
+		for(const s of KSlots){$(KSlotIds[s]).checked=slots.includes(s);}
+	};
+	if(mode==="update"){set(["MCU", "PPM1", "PPM2", "ENO"]); $("opt-core").checked=false;}
+	else if(mode==="clean"){set(["MCU", "PPM1", "PPM2", "CNT1", "ENO"]); $("opt-core").checked=false;}
+	else if(mode==="stock"){
+		set(["MCU", "PPM1", "PPM2", "CNT1", "ENO"]);
+		$("opt-core").checked=false;
+		$("opt-cfw").checked=false;
+	}
+	else if(mode==="rofs2"){set(["PPM1"]); $("opt-core").checked=false;}
+	else if(mode==="core"){
+		set(["MCU"]);
+		for(const id of ["opt-update", "opt-clean", "opt-stock", "opt-rofs2"]){$(id).checked=false;}
+	}
+}
+
+function cfwUsable(){
+	if(!dev().cfw){return false;}
+	if($("opt-stock").checked || $("opt-core").checked || !$(KSlotIds.PPM1).checked){return false;}
+	return Boolean(mod && fw && fw.core===mod.core);
+}
 
 function refresh(){
-	const busy=Boolean(controller), dead=$("dead-mode").checked;
+	const busy=Boolean(controller), dead=$("dead-mode").checked, d=dev();
+	$("phone-label").textContent=d.name;
+	$("fw-rm").textContent=d.rm;
+	$("cfw-block").hidden=!d.cfw;
+
 	$("phone-connect").disabled=busy || dead || !engine;
 	$("dead-info").hidden=!dead;
 	$("phone-state").textContent=dead ? "dead mode, the phone is picked up when you flash" :
-		phone ? "connected: "+(phone.name || "Nokia E6") : "not connected";
+		phone ? "connected: "+(phone.name || d.name) : "not connected";
+
 	for(const b of document.querySelectorAll("[data-pick]")){b.disabled=busy;}
-	for(const id of ["fw-files", "dead-mode", "opt-cfw", "opt-splash", "opt-update", "opt-clean", "opt-core", "confirm"]){$(id).disabled=busy;}
+	for(const id of [
+		"fw-files", "dead-mode", "opt-cfw", "opt-splash", "opt-update", "opt-clean", "opt-stock", "opt-rofs2",
+		"opt-core", "opt-restart", "opt-boot-rpl", "opt-skip-backup", "confirm",
+		...Object.values(KSlotIds),
+	]){$(id).disabled=busy;}
 	$("fw-files").disabled ||= !engine;
 
 	$("opt-cfw").disabled ||= !cfwUsable();
@@ -44,33 +108,92 @@ function refresh(){
 	$("opt-splash").disabled ||= !$("opt-cfw").checked;
 	$("cfw-version").textContent=mod ? mod.version : "";
 	$("cfw-note").textContent=!mod ? "The e6cfw module couldn't be loaded." :
+		$("opt-stock").checked ? "Disabled in stock revert mode." :
 		$("opt-core").checked ? "Not with core only." :
 		fw && fw.core!==mod.core ? "Needs core "+mod.core+", this firmware has "+(fw.core ?? "an unknown one")+"." :
-		"Boot menu with Linux, and Linux updates. Patches ROFS2 (and unlocks ROFS2 in stock core if needed).";
-	const uda=fw?.plan.slots.some(({slot})=>slot==="CNT1");
-	$("opt-clean").disabled ||= Boolean(fw) && !uda;
-	if($("opt-clean").disabled && !busy){$("opt-update").checked=true;}
+		"Boot menu with Linux, and Linux updates. Patches ROFS2 (and unlocks stock core if needed).";
 
+	const has=(s)=>!fw || fw.plan.slots.some(({slot})=>slot===s);
+	$("opt-clean").disabled ||= !has("CNT1");
+	$("opt-stock").disabled ||= !has("CNT1");
+	$("opt-rofs2").disabled ||= !has("PPM1");
+	$(KSlotIds.CNT1).disabled ||= !has("CNT1");
+	$(KSlotIds.ENO).disabled ||= !has("ENO");
+	if(!has("CNT1") && !busy){
+		$(KSlotIds.CNT1).checked=false;
+		if($("opt-clean").checked || $("opt-stock").checked){$("opt-update").checked=true; applyMode("update");}
+	}
+
+	const slots=selectedSlots();
+	const missingSlots=fw ? slots.filter((s)=>!fw.plan.slots.some(({slot})=>slot===s)) : [];
 	const why=!navigator.usb ? "no WebUSB in this browser" :
 		!engine ? "yamaflash isn't loaded" :
 		!loaders ? "flash loaders not loaded" :
 		!phone && !dead ? "phone not connected" :
 		!fw ? "no firmware chosen" :
+		!slots.length ? "pick at least one partition" :
+		missingSlots.length ? "missing "+missingSlots.map((s)=>KParts[s] ?? s).join(", ") :
 		!$("confirm").checked ? "tick the box first" : "";
 	$("flash").disabled=busy || Boolean(why);
 	$("flash").hidden=busy;
 	$("cancel").hidden=!busy;
 	$("flash-hint").textContent=busy ? "" : why;
+
+	// Backup & service buttons
+	const canUsb=!busy && Boolean(engine) && Boolean(navigator.usb);
+	for(const id of ["bk-full", "bk-pm", "bk-pp", "bk-rpl", "srv-info", "srv-flash"]){$(id).disabled=!canUsb;}
+	$("bk-rpl-dead").disabled=!canUsb || !loaders;
+	$("bk-cancel").hidden=!busy;
+	for(const b of document.querySelectorAll("[data-mode]")){b.disabled=!canUsb;}
+	const hasRs=Boolean($("rs-file").files.length);
+	$("rs-file").disabled=busy;
+	$("rs-confirm").disabled=busy;
+	$("rs-check").disabled=busy || !hasRs;
+	$("rs-write").disabled=!canUsb || !hasRs || !$("rs-confirm").checked;
+}
+
+async function ensureNormalDevice(){
+	const d=dev();
+	if(phone && phone.device.productId===d.pid){return phone.device;}
+	const granted=await navigator.usb.getDevices();
+	const existing=granted.find((x)=>x.vendorId===0x0421 && x.productId===d.pid);
+	if(existing){return existing;}
+	const device=await requestNokiaDevice({productId: d.pid});
+	if(device.productId===KRom){throw new Error("the phone is in flash mode. Restart it normally");}
+	return device;
+}
+
+async function openNormalIsi(signal){
+	const device=await ensureNormalDevice();
+	clearQuarantine(device);
+	const isi=await IsiSession.open(device, {profile: profile(), signal});
+	phone={device, name: isi.phoneName};
+	return {device, isi};
+}
+
+async function saveBackupSet(dumps){
+	const saved=[];
+	let manifest={dumps: []};
+	for(const dump of dumps){
+		const files=await backupFiles(dump);
+		for(const f of files){saveFile(f.name, f.text ?? f.data);}
+		saved.push(...files);
+		manifest=mergeManifest(manifest, files.map((f)=>f.meta));
+	}
+	saveFile("manifest.json", encoder.encode(JSON.stringify(manifest, null, 2)+"\n"));
+	return saved;
 }
 
 async function connect(){
 	$("phone-error").textContent="";
 	let isi;
 	try{
+		const d=dev();
 		const device=await requestNokiaDevice({});
 		if(device.productId===KRom){throw new Error("the phone is in flash mode. Restart it normally, or switch on dead mode");}
-		if(device.productId!==KNormal){throw new Error("that isn't an E6 in PC Suite mode (0421:"+device.productId.toString(16).padStart(4, "0")+")");}
-		isi=await IsiSession.open(device, {profile: deviceProfiles.e6});
+		if(device.productId!==d.pid){throw new Error("that isn't a "+d.name+" in PC Suite mode (0421:"+device.productId.toString(16).padStart(4, "0")+")");}
+		clearQuarantine(device);
+		isi=await IsiSession.open(device, {profile: profile()});
 		phone={device, name: isi.phoneName};
 	}
 	catch(e){
@@ -97,7 +220,7 @@ async function pickFirmware(){
 	$("fw-error").textContent="";
 	$("fw-summary").hidden=true;
 	$("fw-rows").replaceChildren();
-	const entries=[...$("fw-files").files].filter((f)=>/\.(fpsx|fpx)$/i.test(f.name) && !/emmc|memorycard/i.test(f.name)).map((f)=>({name: f.name, blob: f}));
+	const entries=await selectFolderImages($("fw-files").files);
 	refresh();
 	if(!$("fw-files").files.length){return;}
 	$("fw-reading").hidden=false;
@@ -112,12 +235,15 @@ async function pickFirmware(){
 		for(const s of plan.slots){
 			for(const img of s.images){$("fw-rows").append(row(KParts[s.slot] ?? s.slot, img.name, mb(img.size)));}
 		}
-		$("fw-rows").append(row("Core version", version ?? "unknown", "", Boolean(mod) && version!==mod.core));
+		if(core){$("fw-rows").append(row("Core version", version ?? "unknown", "", dev().cfw && Boolean(mod) && version!==mod.core));}
 		$("fw-summary").hidden=false;
 		if(plan.warnings.length){throw new Error(plan.warnings.join("; "));}
-		if(!core){throw new Error("there's no core image in that folder");}
-		const missing=plan.missing.filter((s)=>s!=="ENO");
-		if(missing.length){throw new Error("the firmware is missing "+missing.map((s)=>KParts[s]).join(", "));}
+		if(!plan.slots.length){throw new Error("no recognized firmware partitions in that folder");}
+		if(!core && plan.slots.some(({slot})=>slot==="PPM1")){
+			$("opt-rofs2").checked=true;
+			applyMode("rofs2");
+		}
+		else if(!core){throw new Error("there's no core image in that folder");}
 		fw={entries, plan, core: version};
 		if(cfwUsable() && !controller){$("opt-cfw").checked=true;}
 	}
@@ -135,9 +261,10 @@ function delay(ms, signal){
 	});
 }
 
-function selectPhone(text, {signal, dead=false}={}){
+function selectPhone(text, {signal, dead=false, onSelect}={}){
 	return new Promise((ok, fail)=>{
 		const go=$("select-go"), stop=$("select-cancel");
+		let triggered=false;
 		const done=()=>{
 			go.onclick=null;
 			stop.onclick=null;
@@ -146,10 +273,19 @@ function selectPhone(text, {signal, dead=false}={}){
 		};
 		const aborted=()=>{done(); fail(signal.reason);};
 		signal.throwIfAborted();
-		say(text);
+		if($("status")){say(text);}
 		$("select-text").textContent=text;
 		$("select-steps").hidden=!dead;
 		go.onclick=async ()=>{
+			if(onSelect && !triggered){
+				triggered=true;
+				Promise.resolve().then(()=>onSelect({
+					onFallback(msg){
+						$("select-text").textContent=msg;
+						$("select-steps").hidden=false;
+					},
+				})).catch(()=>{});
+			}
 			try{
 				const device=await requestNokiaDevice({productId: KRom});
 				done();
@@ -165,8 +301,11 @@ function selectPhone(text, {signal, dead=false}={}){
 
 async function flash(){
 	controller=new AbortController();
-	const signal=controller.signal, dead=$("dead-mode").checked, coreOnly=$("opt-core").checked;
-	const clean=$("opt-clean").checked && !coreOnly;
+	const signal=controller.signal, dead=$("dead-mode").checked;
+	const chosen=selectedSlots();
+	const restartMode=$("opt-restart").value==="local" ? "local" : "normal";
+	const wantBootRpl=$("opt-boot-rpl").checked;
+	const skipBackup=$("opt-skip-backup").checked;
 	lines=[];
 	$("run").hidden=false;
 	$("log-box").hidden=false;
@@ -184,9 +323,9 @@ async function flash(){
 			say("checking the cooked firmware");
 			plan=await buildFlashPlan(entries, {signal});
 		}
-		const slots=plan.slots.filter(({slot})=>coreOnly ? slot==="MCU" : clean || slot!=="CNT1");
+		const slots=plan.slots.filter(({slot})=>chosen.includes(slot));
 		const total=slots.reduce((n, s)=>n+s.bytes, 0) || 1;
-		log(json({step: "selection", slots: slots.map(({slot})=>slot), coreOnly, clean, dead}));
+		log(json({step: "selection", device: activeDevice, slots: slots.map(({slot})=>slot), restartMode, wantBootRpl, dead}));
 		progress(.03);
 
 		let device;
@@ -195,22 +334,40 @@ async function flash(){
 			device=await selectPhone("Put the phone into dead mode and select it.", {signal, dead: true});
 		}
 		else{
-			step="backup";
-			say("saving a backup of the phone");
-			const backup=await backupNormalMode(navigator.usb, {signal, onStatus: (s)=>{$("status").textContent=s; log(s);}});
+			let normalDevice;
+			if(skipBackup){
+				normalDevice=await ensureNormalDevice();
+				say("normal backup skipped");
+			}
+			else{
+				step="backup";
+				say("saving a backup of the phone");
+				const backup=await backupNormalMode(navigator.usb, {
+					signal, profile: profile(),
+					onStatus: (s)=>{$("status").textContent=s; log(s);},
+				});
+				normalDevice=backup.device;
+			}
 			progress(.1);
 			step="restart";
-			say("restarting the phone into flash mode");
-			try{
-				await rebootFromSymbian(backup.device, symbianRoute(backup.device), {usb: navigator.usb, signal});
-				await delay(2000, signal);
-				device=await selectPhone("The phone is restarting into flash mode. Select it again.", {signal});
-			}
-			catch(e){
-				if(e.name==="AbortError"){throw e;}
-				log(json({step: "auto-restart-failed", code: e.code ?? null, message: e.message}));
-				device=await selectPhone("The phone didn't restart into flash mode by itself. Put it into dead mode and select it.", {signal, dead: true});
-			}
+			const prompt=skipBackup
+				? "Click 'Select phone', the phone will restart into flash mode and appear in the list in a couple of seconds."
+				: "Backup finished. Save your backup files first, then click 'Select phone', the phone will restart into flash mode and appear in the list in a couple of seconds.";
+			device=await selectPhone(prompt, {
+				signal,
+				onSelect: async ({onFallback})=>{
+					say("restarting the phone into flash mode");
+					try{
+						clearQuarantine(normalDevice);
+						await rebootFromSymbian(normalDevice, symbianRoute(normalDevice, profile()), {usb: navigator.usb, signal, profile: profile()});
+					}
+					catch(e){
+						if(e.name==="AbortError"){return;}
+						log(json({step: "auto-restart-failed", code: e.code ?? null, message: e.message}));
+						onFallback("The phone didn't restart into flash mode by itself. Put it into dead mode and select it.");
+					}
+				},
+			});
 		}
 		progress(.12);
 
@@ -222,10 +379,17 @@ async function flash(){
 				report=await directFlash({
 					device, plan, packageEntries: entries, loaders, template, usb: navigator.usb, signal,
 					selectDevice: ()=>selectPhone("The flash loader is running and the phone came back. Select it once more.", {signal}),
-					skipUda: !clean, coreOnly,
+					selectedSlots: chosen,
+					restartMode,
+					backupRpl: wantBootRpl,
+					onRpl: async (rpl)=>{
+						await saveBackupSet([rpl]);
+						log(json({step: "rpl-saved", certs: Object.keys(rpl.certs)}));
+					},
 					onProgress: (r)=>{
 						if(r.step!=="prepare"){log(json(r));}
-						if(r.step==="slot"){
+						if(r.step==="rpl-backup-start"){say("backing up certificates");}
+						else if(r.step==="slot"){
 							step="write";
 							say("writing "+(KParts[r.slot] ?? r.slot).toLowerCase());
 						}
@@ -250,7 +414,8 @@ async function flash(){
 		$("bar").classList.add("bg-success");
 		log(json({step: "done", slots: report.slots, written: report.written.length, restart: report.restart}));
 		const r=report.restart ?? {};
-		finish("success", r.booted ? "Flashed. The phone has restarted." :
+		finish("success", r.normalModeSent ? "Flashed. The phone restarted into normal mode." :
+			r.booted ? "Flashed. The phone restarted (if it shows Local/Test mode, unplug the cable or use Normal mode in Service)." :
 			r.flashMode ? "Flashed, but the phone stayed in flash mode. Take the battery out and start it again." :
 			"Flashed. The phone disconnected to restart, check its screen.");
 		say("done");
@@ -271,21 +436,210 @@ async function flash(){
 	}
 }
 
-function finish(kind, text){
-	$("result").className="alert mt-3 mb-0 alert-"+kind;
-	$("result").textContent=text;
-	$("result").hidden=false;
+function finish(kind, text){setAlert("result", kind, text);}
+
+// --- Backup & Restore tab ---
+
+function pmRange(){
+	const start=Math.max(0, Math.min(65535, Number($("bk-pm-start").value) | 0));
+	const stop=Math.max(start, Math.min(65535, Number($("bk-pm-stop").value) | 0));
+	return {start, stop};
 }
+
+function rplBanks(){return $("bk-rpl-ape").checked ? ["CMT", "APE"] : ["CMT"];}
+
+async function runTool(alertId, fn){
+	if(controller){return;}
+	controller=new AbortController();
+	refresh();
+	try{await fn(controller.signal);}
+	catch(e){
+		if(e.name==="AbortError"){setAlert(alertId, "secondary", "Cancelled.");}
+		else if(e.name!=="NotFoundError"){setAlert(alertId, "danger", e.message);}
+	}
+	finally{
+		modal.hide();
+		controller=null;
+		refresh();
+	}
+}
+
+async function doBackup(kind){
+	await runTool("bk-status", async (signal)=>{
+		const {start, stop}=pmRange(), banks=rplBanks();
+		if(kind==="rpl-dead"){
+			const device=await selectPhone("Put the phone into dead mode and select it to back up certificates.", {signal, dead: true});
+			setAlert("bk-status", "info", "Uploading loader and reading certificates...");
+			const rpl=await dumpRplBootMode({
+				device, loaders, template, usb: navigator.usb, signal, banks,
+				selectDevice: ()=>selectPhone("Loader running, select the phone once more.", {signal}),
+				onProgress: (r)=>{
+					if(r.step==="rpl-cert"){setAlert("bk-status", "info", "Reading "+r.bank+" "+r.key+"...");}
+				},
+			});
+			const files=await saveBackupSet([rpl]);
+			setAlert("bk-status", "success", "Saved "+Object.keys(rpl.certs).length+" certificates ("+files.length+" files).");
+			return;
+		}
+		if(kind==="rpl"){
+			setAlert("bk-status", "info", "Connecting to phone...");
+			const device=await ensureNormalDevice();
+			clearQuarantine(device);
+			const route=adlMediaRoute(device);
+			if(!route){throw new Error("Certificate interface not found in normal mode. Use Certificates (dead mode).");}
+			const adl=await AdlSession.open(device, {route, signal});
+			try{
+				const rpl=await dumpRpl(adl, {
+					rows: certificateRows({banks}), signal,
+					onProgress: ({key, bank})=>setAlert("bk-status", "info", "Reading "+bank+" "+key+"..."),
+				});
+				const files=await saveBackupSet([rpl]);
+				setAlert("bk-status", "success", "Saved "+Object.keys(rpl.certs).length+" certificates ("+files.length+" files).");
+			}
+			finally{await adl.close().catch(()=>{}); clearQuarantine(device);}
+			return;
+		}
+
+		setAlert("bk-status", "info", "Connecting to phone...");
+		const {device, isi}=await openNormalIsi(signal);
+		const dumps=[];
+		let phoneName=isi.phoneName;
+		try{
+			if(kind==="pm" || kind==="full"){
+				const pm=await dumpPm(isi, {
+					start, stop, signal,
+					onProgress: ({field, records})=>setAlert("bk-status", "info", "Reading PM "+field+"/"+stop+" ("+records+" records)..."),
+				});
+				dumps.push(pm);
+			}
+			if(kind==="pp" || kind==="full"){
+				const pp=await dumpPp(isi, {
+					first: 0, last: 254, signal,
+					onProgress: ({item, items})=>setAlert("bk-status", "info", "Reading PP "+item+"/254 ("+items+" found)..."),
+				});
+				dumps.push(pp);
+			}
+		}
+		finally{await isi.close().catch(()=>{});}
+
+		let rplNote="";
+		if(kind==="full"){
+			try{
+				const route=adlMediaRoute(device);
+				if(!route){throw new Error("no normal-mode certificate interface");}
+				const adl=await AdlSession.open(device, {route, signal});
+				try{
+					const rpl=await dumpRpl(adl, {
+						rows: certificateRows({banks}), signal,
+						onProgress: ({key, bank})=>setAlert("bk-status", "info", "Reading "+bank+" "+key+"..."),
+					});
+					rpl.phone=phoneName;
+					dumps.push(rpl);
+				}
+				finally{await adl.close().catch(()=>{});}
+			}
+			catch{clearQuarantine(device); rplNote=" (certificates skipped in normal mode, use dead mode button if needed)";}
+		}
+		const files=await saveBackupSet(dumps);
+		setAlert("bk-status", "success", "Backup saved: "+files.length+" files + manifest.json."+rplNote);
+	});
+}
+
+async function doRestore(dryRun){
+	await runTool("rs-status", async (signal)=>{
+		const file=$("rs-file").files[0];
+		if(!file){throw new Error("Choose a .pm or .pp file first.");}
+		const text=await file.text();
+		const isPp=/\.pp$/i.test(file.name) || /^\[Product Profile/m.test(text);
+		const parsed=isPp ? parsePp(text) : parsePm(text);
+		if(dryRun){
+			const msg=isPp
+				? "Valid PP file: "+parsed.size+" items ready."
+				: "Valid PM file: "+parsed.size+" fields ("+[...parsed.values()].reduce((n, m)=>n+m.size, 0)+" records) ready.";
+			setAlert("rs-status", "info", msg);
+			return;
+		}
+		if(!window.confirm("Write "+file.name+" to your phone? Don't unplug the cable.")){return;}
+		setAlert("rs-status", "info", "Connecting to phone...");
+		const {isi}=await openNormalIsi(signal);
+		try{
+			const res=isPp
+				? await restorePp(isi, parsed, {
+					signal, dryRun: false, readBack: true,
+					onProgress: ({item})=>setAlert("rs-status", "info", "Writing PP item "+item+"..."),
+				})
+				: await restorePm(isi, parsed, {
+					signal, dryRun: false, readBack: true,
+					onProgress: ({field, record})=>setAlert("rs-status", "info", "Writing PM ["+field+"] #"+record+"..."),
+				});
+			setAlert("rs-status", res.failed ? "danger" : "success",
+				res.failed ? "Stopped after error ("+res.written+" written, "+res.failed+" failed)."
+					: "Restored "+res.written+" entries (verified).");
+		}
+		finally{await isi.close().catch(()=>{});}
+	});
+}
+
+// --- Service tab ---
+
+async function readPhoneInfo(){
+	await runTool("srv-status", async (signal)=>{
+		setAlert("srv-status", "info", "Reading phone info...");
+		const {device, isi}=await openNormalIsi(signal);
+		try{
+			const info=await isi.readInfo({signal});
+			const rows=$("srv-rows");
+			rows.replaceChildren(
+				row("Model", info.phoneName ?? dev().name, "0421:"+device.productId.toString(16).padStart(4, "0")),
+				row("Mode", info.mode ?? "unknown", ""),
+				row("Firmware", info.swVersion ?? "unavailable", ""),
+				row("IMEI", info.imei ?? "unavailable", ""),
+				...(info.productCode ? [row("Product code", info.productCode, "")] : []),
+			);
+			$("srv-table").hidden=false;
+			setAlert("srv-status", "success", "Phone info updated.");
+		}
+		finally{await isi.close().catch(()=>{}); clearQuarantine(device);}
+	});
+}
+
+async function switchMode(mode){
+	await runTool("srv-status", async (signal)=>{
+		setAlert("srv-status", "info", "Switching to "+mode+" mode...");
+		const {device, isi}=await openNormalIsi(signal);
+		try{
+			const reply=await isi.setMode(mode, {signal});
+			setAlert("srv-status", reply.ok ? "success" : "warning",
+				reply.ok ? "Switched to "+mode+" mode." : "Phone returned status "+reply.status+".");
+		}
+		finally{await isi.close().catch(()=>{}); clearQuarantine(device);}
+	});
+}
+
+async function rebootToFlash(){
+	await runTool("srv-status", async (signal)=>{
+		setAlert("srv-status", "info", "Sending reboot to flash mode...");
+		const device=await ensureNormalDevice();
+		clearQuarantine(device);
+		await rebootFromSymbian(device, symbianRoute(device, profile()), {usb: navigator.usb, signal, profile: profile()});
+		phone=null;
+		setAlert("srv-status", "success", "Phone is restarting into flash mode.");
+	});
+}
+
+// --- Engine preload & events ---
 
 async function load(){
 	const get=(name)=>import(new URL(name, KEngine).href);
-	({requestNokiaDevice}=await get("webusb.js"));
-	({IsiSession}=await get("isi.js"));
+	({clearQuarantine, requestNokiaDevice}=await get("webusb.js"));
+	({IsiSession, dumpPm, dumpPp, restorePm, restorePp}=await get("isi.js"));
+	({AdlSession, adlMediaRoute, certificateRows, dumpRpl}=await get("adl.js"));
+	({backupFiles, mergeManifest, parsePm, parsePp}=await get("backup.js"));
 	({deviceProfiles, rebootFromSymbian, symbianRoute}=await get("symbian-reboot.js"));
-	({directFlash}=await get("flash-engine.js"));
+	({directFlash, dumpRplBootMode}=await get("flash-engine.js"));
 	({buildFlashPlan}=await get("flash-plan.js"));
 	({cookFolder, coreVersion, fetchModule}=await get("cfwmod.js"));
-	({backupNormalMode, loadRapuLoaders}=await get("direct-ui.js"));
+	({backupNormalMode, loadRapuLoaders, saveFile, selectFolderImages}=await get("direct-ui.js"));
 	engine=true;
 }
 
@@ -318,8 +672,17 @@ async function preload(){
 }
 
 function pick(name){
+	if(!KDevices[name]){return;}
+	if(activeDevice!==name){
+		activeDevice=name;
+		if(phone && phone.device.productId!==dev().pid){phone=null;}
+		$("phone-error").textContent="";
+		setAlert("srv-status", "", "");
+		$("srv-table").hidden=true;
+		refresh();
+	}
 	for(const c of document.querySelectorAll(".device")){c.classList.toggle("picked", c.dataset.device===name);}
-	$("flasher").hidden=name!=="e6";
+	$("flasher").hidden=false;
 	$("flasher").scrollIntoView({behavior: "smooth", block: "start"});
 }
 
@@ -330,7 +693,40 @@ $("fw-files").addEventListener("change", pickFirmware);
 $("flash").addEventListener("click", flash);
 $("cancel").addEventListener("click", ()=>controller?.abort());
 $("log-copy").addEventListener("click", ()=>navigator.clipboard.writeText(lines.join("\n")));
-for(const id of ["dead-mode", "opt-cfw", "opt-splash", "opt-update", "opt-clean", "opt-core", "confirm"]){$(id).addEventListener("change", refresh);}
+
+$("opt-update").addEventListener("change", ()=>{applyMode("update"); refresh();});
+$("opt-clean").addEventListener("change", ()=>{applyMode("clean"); refresh();});
+$("opt-stock").addEventListener("change", ()=>{applyMode("stock"); refresh();});
+$("opt-rofs2").addEventListener("change", ()=>{applyMode("rofs2"); refresh();});
+$("opt-core").addEventListener("change", ()=>{
+	if($("opt-core").checked){applyMode("core");}
+	else{$("opt-update").checked=true; applyMode("update");}
+	refresh();
+});
+for(const id of Object.values(KSlotIds)){
+	$(id).addEventListener("change", ()=>{
+		for(const r of ["opt-update", "opt-clean", "opt-stock", "opt-rofs2"]){$(r).checked=false;}
+		$("opt-core").checked=$(KSlotIds.MCU).checked && !$(KSlotIds.PPM1).checked && !$(KSlotIds.PPM2).checked && !$(KSlotIds.CNT1).checked && !$(KSlotIds.ENO).checked;
+		refresh();
+	});
+}
+for(const id of ["dead-mode", "opt-cfw", "opt-splash", "opt-restart", "opt-boot-rpl", "opt-skip-backup", "confirm", "rs-file", "rs-confirm"]){
+	$(id).addEventListener("change", refresh);
+}
+
+$("bk-full").addEventListener("click", ()=>doBackup("full"));
+$("bk-pm").addEventListener("click", ()=>doBackup("pm"));
+$("bk-pp").addEventListener("click", ()=>doBackup("pp"));
+$("bk-rpl").addEventListener("click", ()=>doBackup("rpl"));
+$("bk-rpl-dead").addEventListener("click", ()=>doBackup("rpl-dead"));
+$("bk-cancel").addEventListener("click", ()=>controller?.abort());
+$("rs-check").addEventListener("click", ()=>doRestore(true));
+$("rs-write").addEventListener("click", ()=>doRestore(false));
+
+$("srv-info").addEventListener("click", readPhoneInfo);
+for(const b of document.querySelectorAll("[data-mode]")){b.addEventListener("click", ()=>switchMode(b.dataset.mode));}
+$("srv-flash").addEventListener("click", rebootToFlash);
+
 navigator.usb?.addEventListener("disconnect", (e)=>{
 	if(phone && e.device===phone.device && !controller){
 		phone=null;
