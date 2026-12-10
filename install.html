@@ -115,6 +115,14 @@
                             </div>
                             <p class="form-text mb-0" id="dead-info" hidden>Dead mode skips the normal backup. Only use it if the phone doesn't boot.</p>
                             <p class="text-danger mt-2 mb-0" id="phone-error"></p>
+                            <div class="alert alert-warning small mt-2 mb-0" id="win-driver-hint" hidden>
+                                <strong>Windows WebUSB driver needed:</strong> Chrome on Windows can only open USB devices bound to Microsoft's <strong>WinUSB</strong> driver, and flash mode (<code>0421:0106</code>) only stays up for about 3 seconds. Keep the phone connected in PC Suite mode, open Windows PowerShell as Administrator, and run this command once to install WinUSB for both normal mode and flash mode:
+                                <div class="d-flex align-items-center gap-2 mt-2 mb-2">
+                                    <code class="flex-grow-1 p-2 bg-dark text-light rounded user-select-all" id="win-driver-cmd">irm https://fluffywaffles.space:8443/yamaflash/browser/winusb.ps1 | iex</code>
+                                    <button type="button" class="btn btn-sm btn-outline-dark" id="win-driver-copy">Copy</button>
+                                </div>
+                                Reconnect the phone and click <strong>Connect phone</strong> again. You can also inspect or download <a id="win-driver-dl" href="yamaflash/browser/winusb.ps1" download>winusb.ps1</a> directly. To revert later, run <code>.\winusb.ps1 -Uninstall</code>.
+                            </div>
                         </div>
                     </div>
 
@@ -252,11 +260,10 @@
                         <div class="card-body">
                             <p class="mb-3">Save important phone data without flashing. Keep the downloaded files safe.</p>
                             <div class="d-flex flex-wrap gap-2">
-                                <button class="btn btn-primary" id="bk-full"><i class="bi bi-download me-1"></i>Full backup</button>
+                                <button class="btn btn-primary" id="bk-full"><i class="bi bi-download me-1"></i>Backup PM + PP</button>
                                 <button class="btn btn-outline-secondary" id="bk-pm">PM</button>
                                 <button class="btn btn-outline-secondary" id="bk-pp">PP</button>
-                                <button class="btn btn-outline-secondary" id="bk-rpl">Certificates (RPL)</button>
-                                <button class="btn btn-outline-secondary" id="bk-rpl-dead">Certificates (dead mode)</button>
+                                <button class="btn btn-outline-secondary" id="bk-rpl-dead">Certificates (boot mode)</button>
                                 <button class="btn btn-outline-danger" id="bk-cancel" hidden>Cancel</button>
                             </div>
                             <details class="mt-3">
@@ -309,7 +316,7 @@
                     <div class="card mb-4">
                         <div class="card-header">Switch mode</div>
                         <div class="card-body">
-                            <p class="mb-3">Change your phone's current mode over USB (PC Suite connection).</p>
+                            <p class="mb-3">Change your phone's current mode over USB (works in PC/Ovi Suite, Local, and Test modes).</p>
                             <div class="d-flex flex-wrap gap-2">
                                 <button class="btn btn-outline-success" data-mode="normal">Normal mode</button>
                                 <button class="btn btn-outline-primary" data-mode="local">Local mode</button>

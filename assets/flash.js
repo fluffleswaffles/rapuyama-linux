@@ -15,11 +15,17 @@ const $=(id)=>document.getElementById(id);
 const mb=(n)=>(n/1048576).toFixed(n<10485760 ? 1 : 0)+" MB";
 const json=(v)=>JSON.stringify(v, (_, x)=>typeof x==="bigint" ? x.toString() : x);
 const encoder=new TextEncoder();
+const isWindows=()=>/^win|windows/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || "");
+const isAccessDenied=(e)=>e?.cause?.name==="SecurityError" || e?.name==="SecurityError" || /access denied/i.test(e?.message ?? "");
+const KWinUsbUrl=new URL("winusb.ps1", KEngine).href;
+function showWinDriverHint(show){
+	const el=$("win-driver-hint");
+	if(el){el.hidden=!show;}
+}
 
 let clearQuarantine, requestNokiaDevice, IsiSession, dumpPm, dumpPp, restorePm, restorePp;
-let AdlSession, adlMediaRoute, certificateRows, dumpRpl;
 let backupFiles, mergeManifest, parsePm, parsePp;
-let deviceProfiles, rebootFromSymbian, symbianRoute;
+let deviceProfiles, isBootProductId, phonetRoute, profileForDevice, rebootFromSymbian;
 let directFlash, dumpRplBootMode, buildFlashPlan;
 let cookFolder, coreVersion, fetchModule, backupNormalMode, loadRapuLoaders, saveFile, selectFolderImages;
 
@@ -141,7 +147,7 @@ function refresh(){
 
 	// Backup & service buttons
 	const canUsb=!busy && Boolean(engine) && Boolean(navigator.usb);
-	for(const id of ["bk-full", "bk-pm", "bk-pp", "bk-rpl", "srv-info", "srv-flash"]){$(id).disabled=!canUsb;}
+	for(const id of ["bk-full", "bk-pm", "bk-pp", "srv-info", "srv-flash"]){if($(id)){$(id).disabled=!canUsb;}}
 	$("bk-rpl-dead").disabled=!canUsb || !loaders;
 	$("bk-cancel").hidden=!busy;
 	for(const b of document.querySelectorAll("[data-mode]")){b.disabled=!canUsb;}
@@ -152,21 +158,29 @@ function refresh(){
 	$("rs-write").disabled=!canUsb || !hasRs || !$("rs-confirm").checked;
 }
 
-async function ensureNormalDevice(){
+function hasPhonet(device){
+	try{phonetRoute(device); return true;}
+	catch{return false;}
+}
+
+async function ensureServiceDevice(){
 	const d=dev();
-	if(phone && phone.device.productId===d.pid){return phone.device;}
+	if(phone && !isBootProductId(phone.device.productId) && hasPhonet(phone.device)){return phone.device;}
 	const granted=await navigator.usb.getDevices();
-	const existing=granted.find((x)=>x.vendorId===0x0421 && x.productId===d.pid);
+	const existing=granted.find((x)=>x.vendorId===0x0421 && x.productId===d.pid)
+		?? granted.find((x)=>x.vendorId===0x0421 && !isBootProductId(x.productId) && hasPhonet(x));
 	if(existing){return existing;}
-	const device=await requestNokiaDevice({productId: d.pid});
-	if(device.productId===KRom){throw new Error("the phone is in flash mode. Restart it normally");}
+	const device=await requestNokiaDevice({});
+	if(isBootProductId(device.productId)){throw new Error("the phone is in flash mode. Restart it normally");}
+	if(!hasPhonet(device)){throw new Error("no Nokia Phonet/PC Suite interface found (0421:"+device.productId.toString(16).padStart(4, "0")+"). Switch the phone to PC/Ovi Suite, Local, or Test mode");}
 	return device;
 }
 
 async function openNormalIsi(signal){
-	const device=await ensureNormalDevice();
+	const device=await ensureServiceDevice();
 	clearQuarantine(device);
-	const isi=await IsiSession.open(device, {profile: profile(), signal});
+	const activeProfile=profileForDevice(device) ?? undefined;
+	const isi=await IsiSession.open(device, {profile: activeProfile, signal});
 	phone={device, name: isi.phoneName};
 	return {device, isi};
 }
@@ -186,19 +200,22 @@ async function saveBackupSet(dumps){
 
 async function connect(){
 	$("phone-error").textContent="";
+	showWinDriverHint(false);
 	let isi;
 	try{
-		const d=dev();
 		const device=await requestNokiaDevice({});
-		if(device.productId===KRom){throw new Error("the phone is in flash mode. Restart it normally, or switch on dead mode");}
-		if(device.productId!==d.pid){throw new Error("that isn't a "+d.name+" in PC Suite mode (0421:"+device.productId.toString(16).padStart(4, "0")+")");}
+		if(isBootProductId(device.productId)){throw new Error("the phone is in flash mode. Restart it normally, or switch on dead mode");}
+		if(!hasPhonet(device)){throw new Error("no Nokia Phonet/PC Suite interface found (0421:"+device.productId.toString(16).padStart(4, "0")+"). Pick PC/Ovi Suite on the phone");}
 		clearQuarantine(device);
-		isi=await IsiSession.open(device, {profile: profile()});
+		isi=await IsiSession.open(device, {profile: profileForDevice(device) ?? undefined});
 		phone={device, name: isi.phoneName};
 	}
 	catch(e){
 		phone=null;
-		if(e.name!=="NotFoundError"){$("phone-error").textContent="Couldn't connect: "+e.message;}
+		if(e.name!=="NotFoundError"){
+			$("phone-error").textContent="Couldn't connect: "+e.message;
+			if(isWindows() && isAccessDenied(e)){showWinDriverHint(true);}
+		}
 	}
 	finally{await isi?.close().catch(()=>{});}
 	refresh();
@@ -310,6 +327,7 @@ async function flash(){
 	$("run").hidden=false;
 	$("log-box").hidden=false;
 	$("result").hidden=true;
+	showWinDriverHint(false);
 	$("bar").classList.remove("bg-success", "bg-danger");
 	progress(0);
 	refresh();
@@ -336,14 +354,17 @@ async function flash(){
 		else{
 			let normalDevice;
 			if(skipBackup){
-				normalDevice=await ensureNormalDevice();
+				normalDevice=await ensureServiceDevice();
 				say("normal backup skipped");
 			}
 			else{
 				step="backup";
 				say("saving a backup of the phone");
+				const backupProfile=phone
+					? (profileForDevice(phone.device) ?? {...profile(), normalProductId: phone.device.productId})
+					: profile();
 				const backup=await backupNormalMode(navigator.usb, {
-					signal, profile: profile(),
+					signal, profile: backupProfile,
 					onStatus: (s)=>{$("status").textContent=s; log(s);},
 				});
 				normalDevice=backup.device;
@@ -359,7 +380,11 @@ async function flash(){
 					say("restarting the phone into flash mode");
 					try{
 						clearQuarantine(normalDevice);
-						await rebootFromSymbian(normalDevice, symbianRoute(normalDevice, profile()), {usb: navigator.usb, signal, profile: profile()});
+						const activeProfile=profileForDevice(normalDevice) ?? {
+							vendorId: 0x0421, normalProductId: normalDevice.productId, romProductId: KRom,
+							modeReplyId: 0x20, symbianState: 7, route: null,
+						};
+						await rebootFromSymbian(normalDevice, phonetRoute(normalDevice, activeProfile), {usb: navigator.usb, signal, profile: activeProfile});
 					}
 					catch(e){
 						if(e.name==="AbortError"){return;}
@@ -426,7 +451,10 @@ async function flash(){
 		log(String(e.stack ?? e));
 		const late=["write", "reboot"].includes(step);
 		if(e.name==="AbortError"){finish("secondary", late ? "Cancelled while writing. Flash again before restarting the phone." : "Cancelled, nothing was written.");}
-		else{finish("danger", "Failed ("+step+"): "+e.message+(late ? ". Don't restart the phone, flash again." : ""));}
+		else{
+			finish("danger", "Failed ("+step+"): "+e.message+(late ? ". Don't restart the phone, flash again." : ""));
+			if(isWindows() && isAccessDenied(e)){showWinDriverHint(true);}
+		}
 		say("stopped");
 	}
 	finally{
@@ -481,29 +509,9 @@ async function doBackup(kind){
 			setAlert("bk-status", "success", "Saved "+Object.keys(rpl.certs).length+" certificates ("+files.length+" files).");
 			return;
 		}
-		if(kind==="rpl"){
-			setAlert("bk-status", "info", "Connecting to phone...");
-			const device=await ensureNormalDevice();
-			clearQuarantine(device);
-			const route=adlMediaRoute(device);
-			if(!route){throw new Error("Certificate interface not found in normal mode. Use Certificates (dead mode).");}
-			const adl=await AdlSession.open(device, {route, signal});
-			try{
-				const rpl=await dumpRpl(adl, {
-					rows: certificateRows({banks}), signal,
-					onProgress: ({key, bank})=>setAlert("bk-status", "info", "Reading "+bank+" "+key+"..."),
-				});
-				const files=await saveBackupSet([rpl]);
-				setAlert("bk-status", "success", "Saved "+Object.keys(rpl.certs).length+" certificates ("+files.length+" files).");
-			}
-			finally{await adl.close().catch(()=>{}); clearQuarantine(device);}
-			return;
-		}
-
 		setAlert("bk-status", "info", "Connecting to phone...");
-		const {device, isi}=await openNormalIsi(signal);
+		const {isi}=await openNormalIsi(signal);
 		const dumps=[];
-		let phoneName=isi.phoneName;
 		try{
 			if(kind==="pm" || kind==="full"){
 				const pm=await dumpPm(isi, {
@@ -522,24 +530,7 @@ async function doBackup(kind){
 		}
 		finally{await isi.close().catch(()=>{});}
 
-		let rplNote="";
-		if(kind==="full"){
-			try{
-				const route=adlMediaRoute(device);
-				if(!route){throw new Error("no normal-mode certificate interface");}
-				const adl=await AdlSession.open(device, {route, signal});
-				try{
-					const rpl=await dumpRpl(adl, {
-						rows: certificateRows({banks}), signal,
-						onProgress: ({key, bank})=>setAlert("bk-status", "info", "Reading "+bank+" "+key+"..."),
-					});
-					rpl.phone=phoneName;
-					dumps.push(rpl);
-				}
-				finally{await adl.close().catch(()=>{});}
-			}
-			catch{clearQuarantine(device); rplNote=" (certificates skipped in normal mode, use dead mode button if needed)";}
-		}
+		const rplNote=kind==="full" ? " (RPL certificates require boot mode - use Certificates (boot mode) for a read-only dump)" : "";
 		const files=await saveBackupSet(dumps);
 		setAlert("bk-status", "success", "Backup saved: "+files.length+" files + manifest.json."+rplNote);
 	});
@@ -619,9 +610,13 @@ async function switchMode(mode){
 async function rebootToFlash(){
 	await runTool("srv-status", async (signal)=>{
 		setAlert("srv-status", "info", "Sending reboot to flash mode...");
-		const device=await ensureNormalDevice();
+		const device=await ensureServiceDevice();
 		clearQuarantine(device);
-		await rebootFromSymbian(device, symbianRoute(device, profile()), {usb: navigator.usb, signal, profile: profile()});
+		const activeProfile=profileForDevice(device) ?? {
+			vendorId: 0x0421, normalProductId: device.productId, romProductId: KRom,
+			modeReplyId: 0x20, symbianState: 7, route: null,
+		};
+		await rebootFromSymbian(device, phonetRoute(device, activeProfile), {usb: navigator.usb, signal, profile: activeProfile});
 		phone=null;
 		setAlert("srv-status", "success", "Phone is restarting into flash mode.");
 	});
@@ -633,9 +628,8 @@ async function load(){
 	const get=(name)=>import(new URL(name, KEngine).href);
 	({clearQuarantine, requestNokiaDevice}=await get("webusb.js"));
 	({IsiSession, dumpPm, dumpPp, restorePm, restorePp}=await get("isi.js"));
-	({AdlSession, adlMediaRoute, certificateRows, dumpRpl}=await get("adl.js"));
 	({backupFiles, mergeManifest, parsePm, parsePp}=await get("backup.js"));
-	({deviceProfiles, rebootFromSymbian, symbianRoute}=await get("symbian-reboot.js"));
+	({deviceProfiles, isBootProductId, phonetRoute, profileForDevice, rebootFromSymbian}=await get("symbian-reboot.js"));
 	({directFlash, dumpRplBootMode}=await get("flash-engine.js"));
 	({buildFlashPlan}=await get("flash-plan.js"));
 	({cookFolder, coreVersion, fetchModule}=await get("cfwmod.js"));
@@ -677,6 +671,7 @@ function pick(name){
 		activeDevice=name;
 		if(phone && phone.device.productId!==dev().pid){phone=null;}
 		$("phone-error").textContent="";
+		showWinDriverHint(false);
 		setAlert("srv-status", "", "");
 		$("srv-table").hidden=true;
 		refresh();
@@ -693,6 +688,15 @@ $("fw-files").addEventListener("change", pickFirmware);
 $("flash").addEventListener("click", flash);
 $("cancel").addEventListener("click", ()=>controller?.abort());
 $("log-copy").addEventListener("click", ()=>navigator.clipboard.writeText(lines.join("\n")));
+if($("win-driver-cmd")){$("win-driver-cmd").textContent="irm "+KWinUsbUrl+" | iex";}
+if($("win-driver-dl")){$("win-driver-dl").href=KWinUsbUrl;}
+$("win-driver-copy")?.addEventListener("click", ()=>{
+	const cmd=$("win-driver-cmd")?.textContent ?? "";
+	navigator.clipboard?.writeText(cmd).then(()=>{
+		const b=$("win-driver-copy");
+		if(b){b.textContent="Copied"; setTimeout(()=>{b.textContent="Copy";}, 1500);}
+	}).catch(()=>{});
+});
 
 $("opt-update").addEventListener("change", ()=>{applyMode("update"); refresh();});
 $("opt-clean").addEventListener("change", ()=>{applyMode("clean"); refresh();});
@@ -717,7 +721,6 @@ for(const id of ["dead-mode", "opt-cfw", "opt-splash", "opt-restart", "opt-boot-
 $("bk-full").addEventListener("click", ()=>doBackup("full"));
 $("bk-pm").addEventListener("click", ()=>doBackup("pm"));
 $("bk-pp").addEventListener("click", ()=>doBackup("pp"));
-$("bk-rpl").addEventListener("click", ()=>doBackup("rpl"));
 $("bk-rpl-dead").addEventListener("click", ()=>doBackup("rpl-dead"));
 $("bk-cancel").addEventListener("click", ()=>controller?.abort());
 $("rs-check").addEventListener("click", ()=>doRestore(true));
