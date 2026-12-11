@@ -24,4 +24,4 @@ mksis:
 depoly:
 	renv send "$(APP_NAME).sis" "C:\\$(APP_NAME).sis"
 	renv send "$(EPOCROOT)/epoc32/release/gcce/urel/readklog.exe" "C:\\sys\\bin\\readklog.exe"
-
+	renv send "$(EPOCROOT)/epoc32/release/gcce/urel/e5dumpram.exe" "C:\\sys\\bin\\e5dumpram.exe"

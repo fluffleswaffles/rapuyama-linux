@@ -1,0 +1,15 @@
+
+TARGET		e5dumpram.exe
+TARGETTYPE	exe
+UID      	0x100039CE 0xE2935A9E
+
+MACRO		RB_E5 RB_IMAGE_BOOT
+
+SOURCEPATH	..
+SOURCE		e5dumpram_app.cpp
+SYSTEMINCLUDE   ..
+SYSTEMINCLUDE	/epoc32/include 
+
+LIBRARY 	euser.lib efsrv.lib
+
+// EOF
