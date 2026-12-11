@@ -12,6 +12,12 @@
 # untracked local.mk next to this file. local.mk is read first, so plain
 # `VAR = value` in it wins. Lists have a *_EXTRA twin so you add instead of
 # copying the default.
+#
+# Variants (each one changes the kernel, so give it its own KOUT):
+#   SLIM=1   (default) the slim kernel, see below
+#   KMS=1    DRM/KMS display instead of the E5 fbdev
+#   CELL=1   the cellular kernel of build-e5.sh: modem, Phonet, ISI, the SIM bridge
+#            module, e5-cell.dts and e5-3g.dtb. Default 0 = the wifi-only kernel
 
 SHELL       := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -27,6 +33,8 @@ TOP  ?= $(abspath $(HERE)/../..)
 
 -include $(HERE)/local.mk
 
+CELL ?= 0
+
 # ---------------------------------------------------------------- locations
 KSRC   ?= $(HERE)/linux
 KOUT   ?= $(HERE)/build-e5
@@ -35,7 +43,7 @@ INITD  ?= $(TOP)/linux/initramfs
 TOOLS  ?= $(TOP)/tools
 WORK   ?= $(TOP)/work
 DL     ?= $(WORK)/dl
-DTS    ?= $(BOOT)/e5.dts
+DTS    ?= $(BOOT)/$(if $(filter 1,$(CELL)),e5-cell,e5).dts
 UI_DTS ?= $(BOOT)/e5-ui.dts
 KCONFIG_BASE ?= $(HERE)/e6.config
 OUT    := $(abspath $(KOUT))
@@ -128,6 +136,21 @@ else
 _KD := $(KCFG_DISABLE)
 _KE := $(KCFG_ENABLE)
 endif
+# ---- cellular kernel (build-e5.sh without E5_NOCELL). CELL=1: the firmware VAs
+# 0xc6000000..0xcbffffff must be user addresses (VMSPLIT_3G25), Phonet + the
+# rapuyama_isi packet endpoint + the MDI ring driver, and the sim bridge as a module
+# (reload it while developing). The modem stays idle unless e5rt opens it. Also builds
+# the modules (rapuyama_sim.ko) and e5-3g.dtb (= e5.dtb + e5.mobile=1 on the bootargs,
+# for the 3GLinuxE5 loader). DTS defaults to e5-cell.dts with CELL=1
+CELL_DISABLE ?= VMSPLIT_3G
+CELL_ENABLE  ?= VMSPLIT_3G25 PHONET RAPUYAMA_ISI SOC_RAPUYAMA_MDI
+CELL_MODULE  ?= RAPUYAMA_SIM_BRIDGE
+CELL_D := $(if $(filter 1,$(CELL)),$(CELL_DISABLE))
+CELL_E := $(if $(filter 1,$(CELL)),$(CELL_ENABLE))
+CELL_M := $(if $(filter 1,$(CELL)),$(CELL_MODULE))
+FDTPUT ?= fdtput
+FDTGET ?= fdtget
+
 # dir with ti-connectivity/wl1251-{fw,nvs}.bin, built into the Image when both
 # exist (not in the repo). Without: the kernel boots, wlan is bound later by
 # init.sh with the files the loader copied out of the phone's rom
@@ -138,8 +161,9 @@ KCFG_FW = --set-str EXTRA_FIRMWARE "$(WLAN_FW_FILES)" --set-str EXTRA_FIRMWARE_D
 endif
 
 KCFG_ARGS = --keep-case \
-	$(addprefix -d ,$(_KD) $(SLIM_D) $(KCFG_DISABLE_EXTRA)) \
-	$(addprefix -e ,$(_KE) $(SLIM_E) $(KCFG_ENABLE_EXTRA)) \
+	$(addprefix -d ,$(_KD) $(SLIM_D) $(CELL_D) $(KCFG_DISABLE_EXTRA)) \
+	$(addprefix -e ,$(_KE) $(SLIM_E) $(CELL_E) $(KCFG_ENABLE_EXTRA)) \
+	$(addprefix -m ,$(CELL_M)) \
 	$(KCFG_FW) $(SLIM_R) --set-str INITRAMFS_SOURCE "$(INITRAMFS_LIST)" $(KCFG_RAW)
 
 # ---------------------------------------------------------------- userspace
@@ -265,12 +289,12 @@ vstamp = mkdir -p $(@D); printf '%s\n' '$(call q,$(1))' | cmp -s - $@ || printf 
 need_cross = @[ -n "$(CROSS_COMPILE)" ] && command -v $(CROSS_COMPILE)gcc >/dev/null || { \
 	echo "no ARM cross compiler: install one or run  make CROSS_COMPILE=<prefix>-" >&2; exit 1; }
 
-.PHONY: all kernel dtb rootfs keyd initramfs-list busybox config menuconfig \
+.PHONY: all kernel dtb dtb-3g modules rootfs keyd initramfs-list busybox config menuconfig \
         clean clean-rootfs clean-sysroot distclean help vars FORCE
 FORCE:
 
-all: kernel dtb dtb-ui
-	@ls -la $(OUT)/arch/arm/boot/Image $(OUT)/e5.dtb $(OUT)/e5-ui.dtb
+all: kernel dtb dtb-ui $(if $(filter 1,$(CELL)),modules dtb-3g)
+	@ls -la $(OUT)/arch/arm/boot/Image $(OUT)/e5.dtb $(OUT)/e5-ui.dtb $(if $(filter 1,$(CELL)),$(OUT)/e5-3g.dtb)
 
 # ------------------------------------------------------------------- kernel
 $(OUT)/.kcfg.args: FORCE
@@ -282,8 +306,12 @@ $(OUT)/.config: $(KCONFIG_BASE) $(OUT)/.kcfg.args
 	cp $(KCONFIG_BASE) $@
 	$(KSRC)/scripts/config --file $@ $(KCFG_ARGS)
 	$(KMAKE) olddefconfig
-	@for o in $(_KE) $(SLIM_E) $(KCFG_ENABLE_EXTRA); do \
+	@for o in $(_KE) $(SLIM_E) $(CELL_E) $(KCFG_ENABLE_EXTRA); do \
 		grep -q "^CONFIG_$$o=[ym]" $@ || echo "warning: CONFIG_$$o is not set after olddefconfig (unknown name or a missing dependency)"; \
+	done
+
+	@for o in $(CELL_M); do \
+		grep -q "^CONFIG_$$o=m" $@ || echo "warning: CONFIG_$$o is not =m after olddefconfig (unknown name or a missing dependency)"; \
 	done
 
 config:
@@ -306,6 +334,20 @@ dtb-ui: $(OUT)/e5-ui.dtb
 $(OUT)/e5-ui.dtb: $(UI_DTS)
 	mkdir -p $(@D)
 	$(DTC) -I dts -O dtb -o $@ $<
+
+# only the modules of the cellular kernel (rapuyama_sim.ko)
+modules: kernel
+	$(KMAKE) modules
+	@ls -la $(OUT)/drivers/misc/rapuyama_sim.ko 2>/dev/null || true
+
+# e5-3g.dtb = e5.dtb + e5.mobile=1 on the bootargs (3GLinuxE5 boots only); needs fdtput/fdtget
+dtb-3g: $(OUT)/e5-3g.dtb
+$(OUT)/e5-3g.dtb: $(OUT)/e5.dtb
+	@[ "$(CELL)" = 1 ] || echo "warning: dtb-3g without CELL=1: $(DTS) has no cellular nodes" >&2
+	cp $< $@
+	$(FDTPUT) -t s $@ /chosen bootargs "$$($(FDTGET) -t s $< /chosen bootargs) e5.mobile=1"
+	@ls -la $@
+
 # ----------------------------------------------------------------- initramfs
 # the asm /sbin/init fallback, built with the same cross compiler (only when
 # INIT_BIN is the default; point it at a ready made binary to skip this)
@@ -427,19 +469,21 @@ vars:
 	@echo "KEYD          = $(KEYD)   (HOST_CC=$(HOST_CC) KEYD_CC=$(KEYD_CC): $$(command -v $(KEYD_CC) || echo NOT FOUND))"
 	@echo "KEYD_LD       = $(KEYD_LD)   KEYD_BIN = $(KEYD_BIN)"
 	@echo "OFFLINE       = $(OFFLINE)"
-	@echo "SLIM          = $(SLIM)   KMS = $(KMS)   KMS_DRIVER = $(KMS_DRIVER)"
+	@echo "SLIM          = $(SLIM)   KMS = $(KMS)   KMS_DRIVER = $(KMS_DRIVER)   CELL = $(CELL)"
 
 help:
-	@echo 'targets: all kernel dtb rootfs keyd initramfs-list busybox config menuconfig'
+	@echo 'targets: all kernel dtb dtb-3g modules rootfs keyd initramfs-list busybox config menuconfig'
 	@echo '         clean clean-rootfs clean-sysroot distclean vars help'
 	@echo 'toolchain : CROSS_COMPILE DTC PYTHON HOST_CC KEYD_CC APK'
 	@echo 'paths     : KSRC KOUT DTS KCONFIG_BASE WORK DL ROOTFS BUSYBOX'
 	@echo 'kernel    : KCFG_ENABLE_EXTRA KCFG_DISABLE_EXTRA KCFG_RAW E5_WLAN_FW'
 	@echo '            SLIM=1|0 (slim config, default 1)  KMS=1 KMS_DRIVER=<kconfig names> (DRM/KMS instead of fbdev)'
+	@echo '            CELL=1|0 (cellular kernel: e5-cell.dts, e5-3g.dtb, rapuyama_sim.ko, default 0)'
 	@echo 'userspace : ALPINE_PKGS ALPINE_REL ALPINE_MIRROR PRUNE PRUNE_ROOTS KEYD'
 	@echo 'apk       : APK APK_USERMODE=auto|yes|no APK_FLAGS APK_FLAGS_EXTRA OFFLINE=1'
 	@echo 'initramfs : INITRAMFS_FILES_EXTRA INITRAMFS_DIRS_EXTRA INITRAMFS_APPEND INIT_SH KMAP XKB'
 	@echo 'examples  : make CROSS_COMPILE=arm-linux-gnueabi- -j8'
 	@echo '            make ALPINE_PKGS="musl busybox nano" PRUNE=no rootfs'
 	@echo '            make KOUT=$(HERE)/build-e5-kms KMS=1 KMS_DRIVER=DRM_<his driver>'
+	@echo '            make KOUT=$(HERE)/build-e5-cell CELL=1'
 	@echo '            put permanent settings in $(HERE)/local.mk'
