@@ -26,7 +26,7 @@ function showWinDriverHint(show){
 let clearQuarantine, requestNokiaDevice, IsiSession, dumpPm, dumpPp, restorePm, restorePp;
 let backupFiles, mergeManifest, parsePm, parsePp;
 let deviceProfiles, isBootProductId, phonetRoute, profileForDevice, rebootFromSymbian;
-let directFlash, dumpRplBootMode, buildFlashPlan;
+let directFlash, dumpRplBootMode, rebootFromDeadMode, buildFlashPlan;
 let cookFolder, coreVersion, fetchModule, backupNormalMode, loadRapuLoaders, saveFile, selectFolderImages;
 
 let engine=null, activeDevice=null, phone=null, fw=null, mod=null, loaders=null, template=null, controller=null, lines=[];
@@ -151,6 +151,7 @@ function refresh(){
 	$("bk-rpl-dead").disabled=!canUsb || !loaders;
 	$("bk-cancel").hidden=!busy;
 	for(const b of document.querySelectorAll("[data-mode]")){b.disabled=!canUsb;}
+	if($("srv-cancel")){$("srv-cancel").hidden=!busy;}
 	const hasRs=Boolean($("rs-file").files.length);
 	$("rs-file").disabled=busy;
 	$("rs-confirm").disabled=busy;
@@ -163,15 +164,19 @@ function hasPhonet(device){
 	catch{return false;}
 }
 
-async function ensureServiceDevice(){
+async function ensureServiceDevice({allowBoot=false}={}){
 	const d=dev();
 	if(phone && !isBootProductId(phone.device.productId) && hasPhonet(phone.device)){return phone.device;}
 	const granted=await navigator.usb.getDevices();
 	const existing=granted.find((x)=>x.vendorId===0x0421 && x.productId===d.pid)
-		?? granted.find((x)=>x.vendorId===0x0421 && !isBootProductId(x.productId) && hasPhonet(x));
+		?? granted.find((x)=>x.vendorId===0x0421 && !isBootProductId(x.productId) && hasPhonet(x))
+		?? (allowBoot ? granted.find((x)=>x.vendorId===0x0421 && x.productId===KRom) : null);
 	if(existing){return existing;}
 	const device=await requestNokiaDevice({});
-	if(isBootProductId(device.productId)){throw new Error("the phone is in flash mode. Restart it normally");}
+	if(isBootProductId(device.productId)){
+		if(allowBoot){return device;}
+		throw new Error("the phone is in flash mode (0421:0106). Use Normal, Local, or Test mode in the Service tab to reboot it");
+	}
 	if(!hasPhonet(device)){throw new Error("no Nokia Phonet/PC Suite interface found (0421:"+device.productId.toString(16).padStart(4, "0")+"). Switch the phone to PC/Ovi Suite, Local, or Test mode");}
 	return device;
 }
@@ -204,7 +209,7 @@ async function connect(){
 	let isi;
 	try{
 		const device=await requestNokiaDevice({});
-		if(isBootProductId(device.productId)){throw new Error("the phone is in flash mode. Restart it normally, or switch on dead mode");}
+		if(isBootProductId(device.productId)){throw new Error("the phone is in flash mode (0421:0106). Use Switch mode in the Service tab to reboot it, or turn on dead mode");}
 		if(!hasPhonet(device)){throw new Error("no Nokia Phonet/PC Suite interface found (0421:"+device.productId.toString(16).padStart(4, "0")+"). Pick PC/Ovi Suite on the phone");}
 		clearQuarantine(device);
 		isi=await IsiSession.open(device, {profile: profileForDevice(device) ?? undefined});
@@ -320,7 +325,7 @@ async function flash(){
 	controller=new AbortController();
 	const signal=controller.signal, dead=$("dead-mode").checked;
 	const chosen=selectedSlots();
-	const restartMode=$("opt-restart").value==="local" ? "local" : "normal";
+	const restartMode=["local", "test", "normal"].includes($("opt-restart").value) ? $("opt-restart").value : "normal";
 	const wantBootRpl=$("opt-boot-rpl").checked;
 	const skipBackup=$("opt-skip-backup").checked;
 	lines=[];
@@ -440,7 +445,7 @@ async function flash(){
 		log(json({step: "done", slots: report.slots, written: report.written.length, restart: report.restart}));
 		const r=report.restart ?? {};
 		finish("success", r.normalModeSent ? "Flashed. The phone restarted into normal mode." :
-			r.booted ? "Flashed. The phone restarted (if it shows Local/Test mode, unplug the cable or use Normal mode in Service)." :
+			(r.booted || r.serviceMode) ? "Flashed. The phone restarted into "+restartMode+" mode." :
 			r.flashMode ? "Flashed, but the phone stayed in flash mode. Take the battery out and start it again." :
 			"Flashed. The phone disconnected to restart, check its screen.");
 		say("done");
@@ -594,10 +599,57 @@ async function readPhoneInfo(){
 	});
 }
 
+async function runDeadRebootFlow(initialDevice, mode, alertId, signal){
+	if(!loaders || !template){throw new Error("Flash loaders are not loaded yet.");}
+	let device=initialDevice ?? await selectPhone("Put the phone into dead mode and select it to reboot into "+mode+" mode.", {signal, dead: true});
+	setAlert(alertId, "info", "Uploading RAPU loader...");
+	let report;
+	for(let attempt=0; ; attempt++){
+		try{
+			report=await rebootFromDeadMode({
+				device, mode, loaders, template, usb: navigator.usb, signal,
+				selectDevice: ()=>selectPhone("Loader running, select the phone once more.", {signal}),
+				onProgress: (r)=>{
+					if(r.step==="boot-loader"){setAlert(alertId, "info", "Uploading RAPU loader...");}
+					else if(r.step==="media-poll"){setAlert(alertId, "info", "Opening ADL media session...");}
+					else if(r.step==="restart-ack"){setAlert(alertId, "info", "Sent "+mode+" mode restart, waiting for phone...");}
+				},
+			});
+			break;
+		}
+		catch(e){
+			if(e.code!=="OPEN" || attempt>=3 || !/disconnected/i.test(e.message)){throw e;}
+			device=await selectPhone("The phone disconnected while opening flash mode. Put it into dead mode and select it again.", {signal, dead: true});
+		}
+	}
+	phone=null;
+	const r=report.restart ?? {};
+	if(r.flashMode){
+		setAlert(alertId, "warning", "Sent "+mode+" mode restart, but the phone returned to flash mode.");
+	}
+	else if(r.booted || r.serviceMode){
+		setAlert(alertId, "success", "Phone rebooted from dead mode into "+mode+" mode.");
+	}
+	else if(r.disconnected){
+		setAlert(alertId, "success", "Sent "+mode+" mode restart and phone disconnected to reboot. Check its screen.");
+	}
+	else{
+		setAlert(alertId, "info", "Sent "+mode+" mode restart command.");
+	}
+}
+
 async function switchMode(mode){
 	await runTool("srv-status", async (signal)=>{
 		setAlert("srv-status", "info", "Switching to "+mode+" mode...");
-		const {device, isi}=await openNormalIsi(signal);
+		const device=await ensureServiceDevice({allowBoot: true});
+		if(isBootProductId(device.productId)){
+			await runDeadRebootFlow(device, mode, "srv-status", signal);
+			return;
+		}
+		clearQuarantine(device);
+		const activeProfile=profileForDevice(device) ?? undefined;
+		const isi=await IsiSession.open(device, {profile: activeProfile, signal});
+		phone={device, name: isi.phoneName};
 		try{
 			const reply=await isi.setMode(mode, {signal});
 			setAlert("srv-status", reply.ok ? "success" : "warning",
@@ -630,7 +682,7 @@ async function load(){
 	({IsiSession, dumpPm, dumpPp, restorePm, restorePp}=await get("isi.js"));
 	({backupFiles, mergeManifest, parsePm, parsePp}=await get("backup.js"));
 	({deviceProfiles, isBootProductId, phonetRoute, profileForDevice, rebootFromSymbian}=await get("symbian-reboot.js"));
-	({directFlash, dumpRplBootMode}=await get("flash-engine.js"));
+	({directFlash, dumpRplBootMode, rebootFromDeadMode}=await get("flash-engine.js"));
 	({buildFlashPlan}=await get("flash-plan.js"));
 	({cookFolder, coreVersion, fetchModule}=await get("cfwmod.js"));
 	({backupNormalMode, loadRapuLoaders, saveFile, selectFolderImages}=await get("direct-ui.js"));
@@ -728,6 +780,7 @@ $("rs-write").addEventListener("click", ()=>doRestore(false));
 
 $("srv-info").addEventListener("click", readPhoneInfo);
 for(const b of document.querySelectorAll("[data-mode]")){b.addEventListener("click", ()=>switchMode(b.dataset.mode));}
+$("srv-cancel")?.addEventListener("click", ()=>controller?.abort());
 $("srv-flash").addEventListener("click", rebootToFlash);
 
 navigator.usb?.addEventListener("disconnect", (e)=>{

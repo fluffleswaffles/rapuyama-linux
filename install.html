@@ -203,6 +203,7 @@
                                         <select class="form-select form-select-sm w-auto" id="opt-restart">
                                             <option value="normal">Normal mode</option>
                                             <option value="local">Local mode</option>
+                                            <option value="test">Test mode</option>
                                         </select>
                                     </div>
                                     <div class="form-check form-switch mt-2">
@@ -316,12 +317,13 @@
                     <div class="card mb-4">
                         <div class="card-header">Switch mode</div>
                         <div class="card-body">
-                            <p class="mb-3">Change your phone's current mode over USB (works in PC/Ovi Suite, Local, and Test modes).</p>
+                            <p class="mb-3">Change your phone's current mode over USB (works in PC/Ovi Suite, Local, Test, and dead/flash modes).</p>
                             <div class="d-flex flex-wrap gap-2">
                                 <button class="btn btn-outline-success" data-mode="normal">Normal mode</button>
                                 <button class="btn btn-outline-primary" data-mode="local">Local mode</button>
                                 <button class="btn btn-outline-secondary" data-mode="test">Test mode</button>
                                 <button class="btn btn-outline-warning" id="srv-flash">Flash mode</button>
+                                <button class="btn btn-outline-danger" id="srv-cancel" hidden>Cancel</button>
                             </div>
                             <div class="alert mt-3 mb-0" id="srv-status" role="status" aria-live="polite" hidden></div>
                         </div>
