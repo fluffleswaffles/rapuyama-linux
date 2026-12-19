@@ -516,7 +516,7 @@ static uint32_t hal_i2c_write(uint32_t port,uint32_t speed,uint32_t addr,uint32_
 	}else{
 		fprintf(stderr,"i2c%u wr %02x [%u]: unbridged (fd=%d)\n",port,addr,len,i2c1_fd);
 	}
-	((void (*)(uint32_t,uint32_t,uint32_t))cb)(status,addr,port);
+	((void (*)(uint32_t,uint32_t,uint32_t))cb)(status,addr,status==5 ? 3 : 0);
 	return 1;
 }
 
@@ -535,13 +535,13 @@ static uint32_t hal_i2c_read(uint32_t port,uint32_t speed,uint32_t addr,uint32_t
 			};
 			struct i2c_rdwr_ioctl_data rdwr={.msgs=msgs,.nmsgs=2};
 			int r=ioctl(i2c1_fd,I2C_RDWR,&rdwr);
-			status=(r==2) ? 1 : 5;
+			status=(r==2) ? 2 : 5;
 			if(r!=2){fprintf(stderr,"i2c%u rd %02x reg=%02x [%u] failed: %d (err=%d)\n",port,addr,reg,len,r,r<0 ? errno : 0);}
 		}
 	}else{
 		fprintf(stderr,"i2c%u rd %02x: unbridged (fd=%d)\n",port,addr,i2c1_fd);
 	}
-	((void (*)(uint32_t,uint32_t,uint32_t))cb)(status,addr,port);
+	((void (*)(uint32_t,uint32_t,uint32_t))cb)(status,addr,status==5 ? 3 : 0);
 	return 1;
 }
 

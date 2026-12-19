@@ -499,6 +499,35 @@ static int speech_active(void)
 	return active;
 }
 
+static int call_setup(void)
+{
+	static unsigned seen_id;
+	static double seen_at;
+	const char *state_dir = getenv("MODEM_STATE");
+	char path[512];
+	snprintf(path, sizeof(path), "%s/calls", state_dir && *state_dir ? state_dir : "/run/rapuyama-modem");
+	FILE *f = fopen(path, "r");
+	unsigned long long stamp;
+	unsigned id;
+	int state, incoming, ringing = 0;
+	if (f)
+	{
+		ringing = fscanf(f, "%llu %x %d %d", &stamp, &id, &state, &incoming) == 4 && incoming && state == 5 && id;
+		fclose(f);
+	}
+	if (!ringing)
+	{
+		seen_id = 0;
+		return 0;
+	}
+	if (id != seen_id)
+	{
+		seen_id = id;
+		seen_at = now();
+	}
+	return now() - seen_at < 2.0;
+}
+
 static const struct
 {
 	int level;
@@ -639,7 +668,7 @@ static int wait_idle(struct session *s, struct source *in)
 		int active = playback_active(in);
 		if (active < 0)
 			return -1;
-		if (active && !speech_active())
+		if (active && !speech_active() && !call_setup())
 			return 1;
 		call_route(s);
 		int nctl = snd_ctl_poll_descriptors_count(in->ctl);
@@ -773,7 +802,7 @@ static int play(struct session *s, unsigned char *ring, struct source *in)
 	double start = now(), jack_at = start;
 	while (!stopped && alive(s))
 	{
-		if (speech_active())
+		if (speech_active() || call_setup())
 			return 0;
 		double t = now();
 		if (t - jack_at >= 0.5)

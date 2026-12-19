@@ -13,7 +13,7 @@ BUSYBOX="${BUSYBOX:-$TOP/work/dl/busybox-armv5l}"
 KSRC="$TOP/linux/kernel/linux"
 die(){ echo "megabuild: $*" >&2; exit 1; }
 
-# sim_bridge.ko has no source: it is moved onto this kernel, which only matches the 22.11 code with GCC 16
+# sim_bridge is baack babyyy
 [ "$(arm-linux-gnu-gcc -dumpversion | cut -d. -f1)" = 16 ] || die "arm-linux-gnu-gcc 16 is needed (sim_bridge.ko, work/blobs/README)"
 for f in "$BLOBS"/{sim_bridge.ko,audio_clock.ko,phonet-client} "$BLOBS"/22.11/{vmlinux,Image,BUILD.json} "$KERN_BIN" "$BUSYBOX"; do
 	[ -f "$f" ] || die "missing $f"
@@ -54,7 +54,7 @@ linux/initramfs/alpine.sh "$C/rootfs-alpine"
 M="$C/modules"
 rm -rf "$M"
 mkdir -p "$M"
-for m in vc-camera snd-aloop sim_bridge; do : > "$M/$m.ko"; done
+for m in vc-camera snd-aloop sim_bridge sim_bridge-blob; do : > "$M/$m.ko"; done
 cp "$BLOBS/audio_clock.ko" "$M/"
 printf 'rapuyama-linux %s (%s)\n' "$VERSION" "$(git describe --always --dirty 2>/dev/null || echo unknown)" > "$C/rapuyama-release"
 L="$C/initramfs.list"
@@ -102,6 +102,7 @@ link(){ dir "$(dirname "$1")"; echo "slink $1 $2 777 0 0"; }
 		file "/usr/share/yamashell/${f#./}" "linux/yamashell/assets/${f#./}" 644
 	done
 	for f in linux/yamashell/sounds/*; do file "/usr/share/yamashell/sounds/$(basename "$f")" "$f" 644; done
+	for f in "$U"/yamashell/locale/*/LC_MESSAGES/yamashell.mo; do [ ! -e "$f" ] || file "/usr/share/locale/${f#"$U"/yamashell/locale/}" "$f" 644; done
 	for f in linux/isi-runtime/phone/*; do file "/usr/bin/$(basename "$f")" "$f"; done
 	for f in modem-ussd modem-callctl modem-sim rapuyama-haptics modem-play; do file "/usr/bin/$f" "$U/modem/$f"; done
 	R=/usr/libexec/rapuyama-modem
@@ -110,7 +111,7 @@ link(){ dir "$(dirname "$1")"; echo "slink $1 $2 777 0 0"; }
 	file $R/modem-probe linux/isi-runtime/modem-probe
 	file $R/phonet-client "$BLOBS/phonet-client"
 	file $R/phonet-test "$BLOBS/phonet-client"
-	for m in sim_bridge audio_clock snd-aloop; do file "$R/$m.ko" "$M/$m.ko" 644; done
+	for m in sim_bridge sim_bridge-blob audio_clock snd-aloop; do file "$R/$m.ko" "$M/$m.ko" 644; done
 	file /usr/lib/modules/vc-camera.ko "$M/vc-camera.ko" 644
 	file /usr/share/rapuyama-modem/apns.tsv linux/isi-runtime/apns.tsv 644
 } | sed "s# linux/# $TOP/linux/#" > "$L"
@@ -126,6 +127,7 @@ kmake olddefconfig
 kmake Image modules scripts_dtc
 arm-linux-gnu-strip --strip-debug -o "$M/vc-camera.ko" "$K/drivers/soc/rapuyama/vc-camera.ko"
 arm-linux-gnu-strip --strip-debug -o "$M/snd-aloop.ko" "$K/sound/drivers/snd-aloop.ko"
+arm-linux-gnu-strip --strip-debug -o "$M/sim_bridge.ko" "$K/drivers/soc/rapuyama/sim_bridge.ko"
 python3 - "$BLOBS" "$K" "$M" <<'PY'
 # sim_bridge.ko calls __rapuyama_cbus_read by address: point it at this kernel's copy, which must be
 # the 22.11 code apart from call targets. audio_clock.ko only needs the release and its imports
@@ -159,21 +161,21 @@ m = (blobs / "sim_bridge.ko").read_bytes()
 assert m.count(struct.pack("<I", oa)) == 3 and m.count(oc[:32]) == 1, "sim_bridge.ko is not the 22.11 module"
 p = m.replace(oc[:32], nc[:32]).replace(struct.pack("<I", oa), struct.pack("<I", na))
 assert len(p) == len(m)
-(mods / "sim_bridge.ko").write_bytes(p)
+(mods / "sim_bridge-blob.ko").write_bytes(p)
 release = (build / "include/config/kernel.release").read_text().strip()
 exports = {l.split("\t")[1] for l in (build / "Module.symvers").read_text().splitlines() if "\t" in l}
-for ko in ("audio_clock.ko", "snd-aloop.ko", "vc-camera.ko"):
+for ko in ("audio_clock.ko", "snd-aloop.ko", "vc-camera.ko", "sim_bridge.ko"):
 	magic = subprocess.check_output(["modinfo", "-F", "vermagic", str(mods / ko)], text=True).split()[0]
 	assert magic == release, (ko, magic, release)
 missing = [l.split()[-1] for l in subprocess.check_output(["arm-linux-gnu-nm", "-u", str(mods / "audio_clock.ko")], text=True).splitlines()
 	if l.split()[-1] not in exports]
 assert not missing, ("audio_clock.ko imports what this kernel does not export", missing)
-print("sim_bridge.ko moved to %#x, modules match %s" % (na, release))
+print("sim_bridge-blob.ko moved to %#x, modules match %s" % (na, release))
 PY
 cbus(){ arm-linux-gnu-nm "$K/vmlinux" | awk '$3 == "__rapuyama_cbus_read" {print $1}'; }
 first=$(cbus)
 kmake Image
-[ "$(cbus)" = "$first" ] || die "the rootfs moved __rapuyama_cbus_read; sim_bridge.ko would call the wrong code"
+[ "$(cbus)" = "$first" ] || die "the rootfs moved __rapuyama_cbus_read; sim_bridge-blob.ko would call the wrong code"
 python3 - "$K" <<'PY'
 import subprocess, sys
 from pathlib import Path
@@ -214,7 +216,7 @@ cat > "$OUT/BUILD.json" <<JSON
   "kernel": "$(git -C "$KSRC" rev-parse HEAD)$(git -C "$KSRC" diff --quiet || echo -dirty)",
   "yamashell": "$(git -C linux/yamashell rev-parse HEAD)$(git -C linux/yamashell diff --quiet || echo -dirty)",
   "compiler": "$(arm-linux-gnu-gcc --version | head -1)",
-  "binaries without source": "work/blobs: sim_bridge.ko (moved), audio_clock.ko, phonet-client"
+  "binaries without source": "work/blobs: audio_clock.ko, phonet-client; sim_bridge-blob.ko (moved, fallback)"
 }
 JSON
 (cd "$OUT" && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum > SHA256SUMS)

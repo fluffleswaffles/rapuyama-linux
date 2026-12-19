@@ -159,6 +159,9 @@ static void SafeCopy(volatile TUint32* aDst, TUint32 aSrc, TInt aBytes){
 // an isasw thread frozen inside a karap call crashes the linux runtime; read through isasw's va so the aliasing d-cache gives the live words
 const TUint32 KIsaStackLo=0xc68fbe80, KIsaStackHi=0xc68fbfb8;
 const TInt KIsaWaitMs=500;
+// exit 3 fuuuuuuuck
+const TUint32 KDspDoorbell=0xc6040280; // phys 0x20040280
+const TInt KBellWaitMs=2000;
 static TBool IsaInKarap(){
 	TUint32 w[(KIsaStackHi-KIsaStackLo)/4];
 	if(Kern::SafeRead((const TAny*)KIsaStackLo, w, sizeof(w))){return EFalse;}
@@ -172,6 +175,7 @@ static TBool IsaInKarap(){
 // 0xa0 superpage, 0xa1 imachinedata, 0xb0..0xef imachinedata (0x100 b),
 // 0xf0..0xf7 pa of cb[0..5] + obj, 0xf8 'IWAI', 0xf9 ms waited for the isasw
 // thread to leave karap, 0xfa 1 = it was still inside at the jump,
+// 0xfb ms waited for the dsp doorbell to read 4, 0xfc its value at the jump,
 // 0x400.. (byte 0x1000) the 16 kb kernel L1
 static void SaveIsaHandoff(volatile TUint32* h){
 	TUint32 v;
@@ -708,6 +712,10 @@ TInt DRunBlobChan::Request(TInt aFunction, TAny* a1, TAny* a2){
 		}
 #endif
 
+		TInt bellWaited=0;
+		// symbian shows 0xc (bit 3 is busy with something else): only bit 2 is the ready doorbell
+		while(!(*(volatile TUint32*)KDspDoorbell&4) && bellWaited<KBellWaitMs){Kern::NanoWait(1000000);++bellWaited;}
+
 		// last things while the c6 window is still mapped. irqs off so no symbian
 		// code runs after this (the bt stack would gate the uart again).
 		TInt waited=0;
@@ -724,6 +732,8 @@ TInt DRunBlobChan::Request(TInt aFunction, TAny* a1, TAny* a2){
 			h[0xf9]=(TUint32)waited;
 			h[0xfa]=IsaInKarap() ? 1 : 0;
 			h[0xf8]=0x49574149; // 'IWAI'
+			h[0xfb]=(TUint32)bellWaited;
+			h[0xfc]=*(volatile TUint32*)KDspDoorbell;
 			SaveIsaHandoff((volatile TUint32*)hc->LinearAddress());
 			WriteCalib((volatile TUint32*)hc->LinearAddress());
 			SaveDspSnap((volatile TUint32*)(hc->LinearAddress()+(KDspSnapPhys-KIsaHandoffPhys)),

@@ -15,8 +15,9 @@ The E6 keyboard lights use an LP5523 at address `0x33` on RapuYama HS I2C port 3
 | 5 seconds without a key | Keyboard light off |
 | 30 seconds | Display brightness reduced to one eighth |
 | 60 seconds | Display light off; compositor repaint and frame callbacks paused |
+| 10 seconds on the lock screen | Display light off, even with a longer or no timeout set; not while a call or an alarm is on screen |
 
-The first key press or touch wakes the screen and is consumed through its release, so it does not type into an application or activate a control. Later input reaches applications normally. Keyboard input also restores the keyboard light. Power, sleep and screen-lock keycodes toggle the screen state; the E6 lock slider is `KEY_SCREENLOCK` (gpio 79 through `gpio-keys-polled`). The power key belongs to the modem side (ISASW MTC `KBD_PWR_KEY_INFO_IND`) and is not available under Linux yet. This is screen idle, without a security lock or authentication screen.
+A key press or a double tap (two touches within 400 ms) wakes the screen; a single touch leaves it dark, so a touch in a pocket does not wake it. The waking input is consumed through its release, so it does not type into an application or activate a control. Later input reaches applications normally. Keyboard input also restores the keyboard light. Power, sleep and screen-lock keycodes toggle the screen state; the E6 lock slider is `KEY_SCREENLOCK` (gpio 79 through `gpio-keys-polled`). The power key belongs to the modem side (ISASW MTC `KBD_PWR_KEY_INFO_IND`) and is not available under Linux yet. This is screen idle, without a security lock or authentication screen.
 
 Notifications and application commits do not wake the display. Pending frame callbacks resume on wake. The compositor restores display brightness on a normal exit. Starting the compositor with brightness already zero still allows input to wake it.
 

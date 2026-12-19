@@ -100,8 +100,16 @@ while alive; do
 		test "$delay" -gt 0 || delay=10
 		continue
 	fi
-	# modem-data-connect keeps its lock when cleanup was incomplete: never paper over that
-	if test -d "$session/lock"; then status failed; wait_cfg 10; continue; fi
+	# modem-data-connect keeps its lock when cleanup was incomplete: never paper over that. a lock of a runtime
+	# that died before this one took over is kept as evidence, out of the way of this owner's sessions
+	if test -d "$session/lock"; then
+		old=; read -r old < "$session/owner" 2>/dev/null || true
+		case "$old" in ''|*[!0-9]*) old=;; esac
+		if test -n "$old" && test "$old" != "$owner" && ! kill -0 "$old" 2>/dev/null; then
+			rm -rf "$session.$old" && mv "$session" "$session.$old" && continue
+		fi
+		status failed; wait_cfg 10; continue
+	fi
 	# an attempt before registration only fails; waiting for it is not a failure
 	if ! registered; then status waiting; wait_cfg 2; continue; fi
 	rm -rf "$session"

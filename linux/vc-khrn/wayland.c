@@ -5,6 +5,7 @@
  * The pixels never leave the VC. Events go to a queue of our own so the
  * application's dispatching never sees them
  */
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +38,23 @@ struct vcwl{
 
 static struct wl_display *display;
 static struct wl_event_queue *queue;
+
+static int cancelled;
+
+void vcgl_cancel(void){__atomic_store_n(&cancelled, 1, __ATOMIC_RELEASE);}
+
+static int wait_queue(void){
+	struct pollfd p;
+
+	if(__atomic_load_n(&cancelled, __ATOMIC_ACQUIRE)){return -1;}
+	if(wl_display_prepare_read_queue(display, queue)){return wl_display_dispatch_queue_pending(display, queue)<0 ? -1 : 0;}
+	wl_display_flush(display);
+	p=(struct pollfd){wl_display_get_fd(display), POLLIN, 0};
+	if(poll(&p, 1, 100)>0){
+		if(wl_display_read_events(display)<0){return -1;}
+	}else{wl_display_cancel_read(display);}
+	return wl_display_dispatch_queue_pending(display, queue)<0 ? -1 : 0;
+}
 static struct e6_vc_image *images;
 
 static void global(void *data, struct wl_registry *r, uint32_t name, const char *interface, uint32_t version){
@@ -141,6 +159,7 @@ struct vcwl *vcwl_create(void *native){
 	struct vcwl *s=calloc(1, sizeof(*s));
 
 	if(!s){return NULL;}
+	__atomic_store_n(&cancelled, 0, __ATOMIC_RELEASE);
 	s->win=win;
 	s->surface=wl_proxy_create_wrapper(win->surface);
 	if(!s->surface || bufs_create(s, win->width, win->height)){
@@ -155,6 +174,7 @@ struct vcwl *vcwl_create(void *native){
 }
 
 void vcwl_destroy(struct vcwl *s){
+	vcgl_cancel();
 	khrn_gate();
 	if(s->frame){wl_callback_destroy(s->frame);}
 	bufs_destroy(s);
@@ -230,7 +250,7 @@ static int next_free(struct vcwl *s){
 		for(int i=0; i<NBUF; i++){
 			if(!s->b[i].busy){return i;}
 		}
-		if(wl_display_dispatch_queue(display, queue)<0){return -1;}
+		if(wait_queue()<0){return -1;}
 	}
 }
 
@@ -260,7 +280,7 @@ static int swap_tail(struct vcwl *s, uint32_t ctx){
 	if(!wait && (khrn_push(fl, 3)<0 || khrn_flush()<0)){return -1;}
 	prof(1);
 	while(s->frame){
-		if(wl_display_dispatch_queue(display, queue)<0){return -1;}
+		if(wait_queue()<0){return -1;}
 	}
 	prof(2);
 	b->busy=1;

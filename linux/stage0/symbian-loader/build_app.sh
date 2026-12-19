@@ -46,6 +46,7 @@ INC=(
   -I"$KH/userlibandfileserver/fileserver/inc"
   -I"$ISC_INC"
   -I"$OUT"
+  ${NET_INC:+-I"$NET_INC"}
 )
 echo "" > "$OUT/variant_dummy.h"
 COMMON=(
@@ -69,6 +70,14 @@ $CXX "${COMMON[@]}" -D_UNICODE -x c++ -o "$OUT/uc_exe_cia.o" "$EKA/euser/epoc/ar
 $CXX "${COMMON[@]}" -D_UNICODE -o "$OUT/uc_exe.o" "$EKA/euser/epoc/arm/uc_exe.cpp"
 
 echo ">> $NAME: link"
+LIBS="$DRV/import"
+APPCAPS=all
+if [ -n "${ESOCK_DEF:-}" ]; then
+	(cd "$OUT" && "$E2E" --targettype=IMPLIB --definput="$ESOCK_DEF" --dso=ESOCK.dso --linkas="esock{000a0000}.dll" >/dev/null)
+	cp "$DRV/import/"{EUSER,EFSRV,iscapi}.dso "$OUT/"
+	LIBS="$OUT"
+	APPCAPS=all-tcb
+fi
 $LD "${LDFLAGS[@]}" --entry _E32Dll -u _E32Dll \
     "$OUT/ldd.o" "$OUT/d_entry.o" "$OUT/d_entry_cia.o" \
     "$DRV/import/EKERN.dso" "$LIBGCC" -o "$OUT/ldd.elf"
@@ -78,11 +87,11 @@ $LD "${LDFLAGS[@]}" --entry _E32Dll -u _E32Dll \
     --definput="$DRV/ptdump.def" --dlldata --compressionmethod=none --capability=all
 $LD "${LDFLAGS[@]}" --entry _E32Startup -u _E32Startup \
     "$OUT/app.o" "$OUT/uc_exe.o" "$OUT/uc_exe_cia.o" \
-    "$DRV/import/EUSER.dso" "$DRV/import/EFSRV.dso" "$DRV/import/iscapi.dso" "$LIBGCC" -o "$OUT/app.elf"
+    "$DRV/import/EUSER.dso" "$DRV/import/EFSRV.dso" "$DRV/import/iscapi.dso" ${ESOCK_DEF:+"$OUT/ESOCK.dso"} "$LIBGCC" -o "$OUT/app.elf"
 "$E2E" --elfinput="$OUT/app.elf" --output="$OUT/${NAME}_0x$UHEX.exe" \
     --targettype=EXE --uid1=0x1000007a --uid2=0x100039ce --uid3="$UID3" \
-    --linkas="${NAME}_0x$UHEX{000a0000}[$UHEX].exe" --libpath="$DRV/import" \
-    --capability=all --compressionmethod=none
+    --linkas="${NAME}_0x$UHEX{000a0000}[$UHEX].exe" --libpath="$LIBS" \
+    --capability="$APPCAPS" --compressionmethod=none
 
 echo ">> $NAME: sis"
 W="$OUT/sis"

@@ -19,6 +19,7 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <sched.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
@@ -232,25 +233,38 @@ static void rlc_log(uint32_t rb,uint32_t level,const char *text){
 		rb,level,(uint32_t)(uintptr_t)__builtin_return_address(0),text);
 	if(n>0 && n<(int)sizeof(line)){rlc_log_records++;if(write(2,line,n)<0){gprs_diag_enabled=0;}}
 }
-/* rrc's rlc pdu size comparison (c64e5bb4) keeps its snapshot through cell_pch: a cell update straight back to cell_dch re-established nothing while the network re-established rb5 */
+/* rrc's rlc pdu size comparison (c64e5bb4) keeps its snapshot through cell_pch, and the re-establishment for a reconfiguration to cell_pch only
+ * happens at the next cell update, whose configuration has lost the one-sided flag. a cell update to cell_fach re-established all of rb5 and one
+ * straight back to cell_dch nothing, while the network re-established dl only (ul hfn out of step either way). compare the cell update with the
+ * snapshot and with the reconfiguration, and take the flag from the reconfiguration */
 static void rlc_size_compare(uint8_t *out,const uint8_t *fresh,const uint8_t *old){
+	static uint8_t seen_old[66*16],seen_fresh[66*16];
+	static int seen;
 	int (*dl)(const uint8_t *,const uint8_t *,uint32_t)=(void *)0xc64e5b1f,(*ul)(const uint8_t *,const uint8_t *,uint32_t)=(void *)0xc64e5ab7;
 	const uint8_t *ctx=(const uint8_t *)(uintptr_t)*(volatile uint32_t *)0xc688fccc;
 	int update=(uintptr_t)old==(uintptr_t)ctx+0xfd20 && ctx[0x4f]==3 && ctx[0x87a9]==0;
+	int stale=seen && ctx[0x4f]==3 && !memcmp(old,seen_old,sizeof(seen_old));
 	out[0]=0;
 	for(uint32_t rb=2;rb<=32;rb++){
 		uint32_t lch=rb*2;
-		const uint8_t *a=fresh+lch*16,*b=a+16;
+		const uint8_t *a=fresh+lch*16,*flags=stale ? seen_fresh+lch*16 : a;
 		int down=dl(old,fresh,lch) || dl(old,fresh,lch+1),up=ul(old,fresh,lch) || ul(old,fresh,lch+1);
+		if(stale){
+			down=down || dl(old,seen_fresh,lch) || dl(old,seen_fresh,lch+1);
+			up=up || ul(old,seen_fresh,lch) || ul(old,seen_fresh,lch+1);
+		}
 		if(!down && !up && update && rb>=5 && a[0] && a[1] && a[4]){
 			fprintf(stderr,"RRC: rb%u re-established at the cell update to CELL_DCH\n",rb);
 			down=up=1;
 		}
 		if(!down && !up){continue;}
 		out[1+out[0]*2]=rb;
-		out[2+out[0]*2]=(!a[12] && !b[12]) || (down && up) ? 0 : down ? 1 : 2;
+		out[2+out[0]*2]=(!flags[12] && !flags[28]) || (down && up) ? 0 : down ? 1 : 2;
 		out[0]++;
 	}
+	memcpy(seen_old,old,sizeof(seen_old));
+	memcpy(seen_fresh,fresh,sizeof(seen_fresh));
+	seen=1;
 }
 static void traps(void){
 	const uint32_t assertion[]={0xe51ff004,(uint32_t)(uintptr_t)firmware_assert};
@@ -1096,7 +1110,9 @@ int main(int argc,char **argv){
 	region(0xc6033000,0x1000);isi_sim_clock_init();region(0xc6060000,0x1000);region(0xc6f00000,0x200000);
 	// c62dc880 (from an event handler) writes c6033088 and polls bit 4 of c603264c for up to 256 reads
 	region(0xc6031000,0x1000);
-	region(0xc6032000,0x1000);*(volatile uint32_t *)0xc603264c=0x10;
+	// a hs i2c transfer queued before the handoff starts through c62ed1e2, which spins on ready (bit 0 of c6032510) until sigalrm;
+	// ready lets it time out through the firmware's own 40-tick failure path
+	region(0xc6032000,0x1000);*(volatile uint32_t *)0xc603264c=0x10;*(volatile uint32_t *)0xc6032510=1;
 	if(isi_sim_active()){image(argv[1],0xc60f0000,0x1000,1);if(isi_sim_map()){perror("SIM register page");return 1;}}
 	if(os_timer_test || synthetic || transmit || call_test || sim_backend_test || link){region(0xc6018000,0x4000);region(0xc6040000,0x1000);region(0x90c00000,0xbf000);}
 	if(identity_test){region(0x30000000,0x1000);}
@@ -1122,6 +1138,10 @@ int main(int argc,char **argv){
 	if(os_timer_live){isi_os_timer_attach();}
 	/* the SIM rx FIFO is drained by polling: keep the poll on time under data load */
 	if(link && setpriority(PRIO_PROCESS,0,-15)){perror("runtime priority");}
+	/* the dsp wants an answer every 10 ms TTI: 106 ms behind a camera transfer reset it. musl stubs sched_setscheduler */
+	const char *rt=getenv("ISI_RT_PRIO");
+	struct sched_param fifo={.sched_priority=rt ? atoi(rt) : 10};
+	if(link && fifo.sched_priority>0 && syscall(SYS_sched_setscheduler,0,SCHED_FIFO,&fifo)){perror("runtime real-time priority");}
 	if(link){sbif_attach();snapshot_signals();}
 	sandbox();
 	if(identity_test){return isi_identity_selftest();}

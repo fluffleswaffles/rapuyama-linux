@@ -20,7 +20,7 @@ last_status= waiter=
 send(){ PHONET_LOCAL_OBJECT=0xac "$lib/phonet-test" --send "$@" 2>/dev/null | tail -n 1; }
 status(){
 	test "$*" = "$last_status" && return 0
-	last_status= waiter=$*
+	last_status=$*
 	printf '%s\n' "$*" > "$state/health.new" && mv "$state/health.new" "$state/health"
 }
 log(){ read up rest < /proc/uptime; printf '%s %s\n' "$up" "$*" >> "$tmp/modem-health.log"; }
@@ -122,7 +122,7 @@ restart(){
 }
 # modem-boot stops this when the runtime exits: the capture must still happen then
 finish(){
-	trap - 0 HUP INT TERM
+	trap - 0;trap '' HUP INT TERM
 	test -n "$waiter" && kill "$waiter" 2>/dev/null || true
 	alive && exit 0
 	test -e "$state/restarting" && exit 0

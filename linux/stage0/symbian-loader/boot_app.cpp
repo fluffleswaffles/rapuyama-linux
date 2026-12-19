@@ -16,6 +16,8 @@
 #include "factory_identity.h"
 #include "boot_alloc.h"
 #include <e32property.h> // hold: e6boot's go signal
+#include <es_sock.h>
+#include <es_enum.h>
 #endif
 
 _LIT(KLog, "E:\\boot.log");
@@ -303,6 +305,33 @@ static void Calibrate(RRunBlob& aDev){
 }
 #endif
 
+#ifdef RB_IMAGE_BOOT
+static void StopNetworks(){
+	RSocketServ ss;
+	if(ss.Connect()!=KErrNone){L(_L8("net: no esock\n")); return;}
+	RConnection c;
+	TUint n=0, had=0;
+	if(c.Open(ss)==KErrNone && c.EnumerateConnections(n)==KErrNone){
+		had=n;
+		for(TUint i=1; i<=had; ++i){
+			TPckgBuf<TConnectionInfo> info;
+			if(c.GetConnectionInfo(i, info)!=KErrNone){continue;}
+			RConnection a;
+			if(a.Open(ss)!=KErrNone){continue;}
+			TInt r=a.Attach(info, RConnection::EAttachTypeMonitor);
+			if(r==KErrNone){r=a.Stop(RConnection::EStopAuthoritative);}
+			Lf(_L8("net: iap %d stop %d\n"), (TInt)info().iIapId, r);
+			a.Close();
+		}
+		for(TInt t=0; t<50 && c.EnumerateConnections(n)==KErrNone && n; ++t){User::After(100000);}
+		if(had){User::After(2000000);}
+		Lf(_L8("net: %d connections, %d left\n"), (TInt)had, (TInt)n);
+	}
+	c.Close();
+	ss.Close();
+}
+#endif
+
 const TUint KSidInstaller=0x1020473f;
 
 GLDEF_C TInt E32Main(){
@@ -399,6 +428,9 @@ GLDEF_C TInt E32Main(){
 		dev.Close(); gLog.Close(); gFs.Close();
 		return KErrCancel;
 	}
+#ifdef RB_IMAGE_BOOT
+	StopNetworks();
+#endif
 #ifdef RB_CALIB
 	// boot right after the inferred 210 s phase. tthere should be a countdown
 	// but it doesn't work and i don't wanna fix it
