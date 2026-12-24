@@ -56,6 +56,12 @@ static void check(const char *what){
 	fprintf(stderr, "vcgl: %s: VC GL error %#x\n", what, e);
 }
 
+GLenum vcglError(void){
+	uint32_t w[1]={0x106d}, e=0;
+
+	return khrn_call_int(w, 1, &e)<0 ? GL_OUT_OF_MEMORY : e;
+}
+
 static int uniform_hook(const uint32_t *w, uint32_t n);
 static struct program *in_use;	/* with uniform int variants, see glLinkProgram */
 

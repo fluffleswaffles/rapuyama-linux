@@ -24,6 +24,7 @@
 #define KHRN_GL20 2			/* make current type */
 #define KHRN_RGB_565 0xd20d		/* khclient config table: color, no depth, no mask */
 #define KHRN_FMT_NONE 0xffffffff
+#define KHRN_IMAGE_RGB565 (3 | 0x20 | 0x200)	/* GLES2 draws it, GLES2 textures it */
 
 /* dispman */
 #define DISP_REPLY 0x80000000

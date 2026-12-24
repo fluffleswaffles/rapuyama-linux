@@ -19,7 +19,7 @@
 #include "wayland.h"
 
 #define NBUF 3			/* shown, waiting to be released, being drawn */
-#define FORMAT (3 | 0x20 | 0x200)	/* RGB565, GLES2 draws it, GLES2 textures it */
+#define FORMAT KHRN_IMAGE_RGB565
 
 struct buf{
 	uint32_t id0, id1, surface;
@@ -310,7 +310,7 @@ static int swap_tail(struct vcwl *s, uint32_t ctx){
 static int swap_job(void *arg){
 	struct vcwl *s=arg;
 
-	return swap_tail(s, s->ctx);
+	return swap_tail(s, s->ctx) && !__atomic_load_n(&cancelled, __ATOMIC_ACQUIRE) ? -1 : 0;
 }
 
 int vcwl_swap(struct vcwl *s, uint32_t ctx){

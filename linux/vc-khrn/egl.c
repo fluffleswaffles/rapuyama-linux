@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <GLES2/gl2.h>
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -46,6 +47,7 @@ static int initialized;
 static struct context *current;
 static struct surface *current_draw;
 static void *native_display;	/* a wl_display, or none */
+GLboolean vcglTextureImage(GLuint id0, GLuint id1);
 static uint32_t pending;	/* async update whose flip is not done yet */
 
 static int submit_update(uint32_t update){
@@ -531,4 +533,56 @@ EGLAPI __eglMustCastToProperFunctionPointerType EGLAPIENTRY eglGetProcAddress(co
 	/* VCGL_MISSING=1: name what a client asks for and libvcgl does not have */
 	if(!f && getenv("VCGL_MISSING")){fprintf(stderr, "vcgl: no %s\n", name);}
 	return (__eglMustCastToProperFunctionPointerType)f;
+}
+
+int vcgl_picture(struct vcgl_picture *p, uint32_t texture, int w, int h, void (*draw)(void *), void *arg){
+	struct context *c=current;
+	struct surface *d=current_draw;
+	uint32_t r[8], m[6]={KHRN_EGL_CREATE_IMAGE, w, h, KHRN_IMAGE_RGB565}, target;
+	int len;
+
+	memset(p, 0, sizeof(*p));
+	if(!c || !d || w<1 || h<1){return -1;}
+	khrn_flush();
+	khrn_current(0, 0, 0, 0);
+	len=khrn_call(m, 4, 0, 0, 0, r, sizeof(r));
+	p->id0=khrn_res_word(r, len, 0);
+	p->id1=khrn_res_word(r, len, 1);
+	eglMakeCurrent(DPY, d, d, c);
+	if(len<8 || (!p->id0 && !p->id1)){memset(p, 0, sizeof(*p)); return -1;}
+	glBindTexture(GL_TEXTURE_2D, texture);
+	if(!vcglTextureImage(p->id0, p->id1)){goto fail;}
+	khrn_current(0, 0, 0, 0);
+	m[0]=KHRN_EGL_WRAP_IMAGE;
+	m[1]=p->id0;
+	m[2]=p->id1;
+	m[3]=KHRN_FMT_NONE;
+	m[4]=KHRN_FMT_NONE;
+	m[5]=0;
+	len=khrn_call(m, 6, 0, 0, 0, r, sizeof(r));
+	target=khrn_res_word(r, len, 0);
+	if(!target){eglMakeCurrent(DPY, d, d, c); goto fail;}
+	khrn_current(KHRN_GL20, c->handle, target, target);
+	draw(arg);
+	m[0]=KHRN_EGL_FLUSH;
+	m[1]=1;
+	m[2]=0;
+	khrn_push(m, 3);
+	khrn_flush();
+	khrn_current(0, 0, 0, 0);
+	m[0]=KHRN_EGL_DESTROY_SURFACE;
+	m[1]=target;
+	khrn_push(m, 2);
+	eglMakeCurrent(DPY, d, d, c);
+	return 0;
+fail:
+	vcgl_picture_free(p);
+	return -1;
+}
+
+void vcgl_picture_free(struct vcgl_picture *p){
+	uint32_t m[3]={KHRN_EGL_DESTROY_IMAGE, p->id0, p->id1};
+
+	if(p->id0 || p->id1){khrn_push(m, 3);}
+	memset(p, 0, sizeof(*p));
 }

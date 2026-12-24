@@ -247,7 +247,7 @@ int khrn_init(void){
 	display=0x10000000;
 	return 0;
 #else
-	fd=open("/dev/vc-khrn", O_RDWR);
+	fd=open("/dev/vc-khrn", O_RDWR | O_CLOEXEC);
 	if(fd<0){return -errno;}
 	for(int i=0; i<100; i++){
 		if(!ioctl(fd, VC_KHRN_IOC_DISPLAY, &display)){return 0;}
