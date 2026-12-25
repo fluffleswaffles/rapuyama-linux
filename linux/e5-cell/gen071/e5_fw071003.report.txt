@@ -1,0 +1,103 @@
+NOTE E72_HOST_V2P: signature hit c63e8df8 replaced by c63e8e1a (structure: HOST_IRQ_BIND + 0x76 (as E5 and E72))
+E72_TASK_TABLE               E5 00000000 -> c666f1bc  structure: entries of task 26 and 34
+E72_I2C_REQ_1                E5 00000000 -> c63e6d26  structure: request entry 1 of the 4 of this build, spacing as E72
+E72_I2C_REQ_2                E5 00000000 -> c63e6da8  structure: request entry 2 of the 4 of this build, spacing as E72
+E72_I2C_REQ_3                E5 00000000 -> c63e6e08  structure: request entry 3 of the 4 of this build, spacing as E72
+E72_I2C_REQ_4                E5 00000000 -> c63e6e66  structure: request entry 4 of the 4 of this build, spacing as E72
+E72_I2C_REQ_5                E5 00000000 -> c63e6e66  structure: the 4 request entries of this build (E72 has 6; slots 5/6 repeat the 4th)
+E72_I2C_REQ_6                E5 00000000 -> c63e6e66  structure: the 4 request entries of this build (E72 has 6; slots 5/6 repeat the 4th)
+E72_TASK28_ENTRY             E5 c6329389 -> c63292e8  structure: slot 28 of the task table
+E72_SBIF_API                 E5 c6346c37 -> c6343a92  signature exact, unique
+E72_RESET_A_SITE             E5 c6354a02 -> c635185e  signature masked, unique
+E72_FW_TRACE_SINK            E5 c63552d4 -> c6352130  signature masked, 8 candidates, one at the neighbours' offset
+E72_FW_SEND                  E5 c635b4e3 -> c635833e  signature exact, unique
+E72_IDENTITY_READER          E5 c636a06e -> c6366eca  signature exact, unique
+E72_SECURE_ITEM_SIZE         E5 c636a9e6 -> c6367842  signature masked, 26 candidates, one at the neighbours' offset
+E72_SOAK_DEVLOCK             E5 c636b107 -> 00000000  diagnostics only: 0, E5RT_FW_TRACE is ignored in this mode
+E72_SECURE_CALL              E5 c636b908 -> c6368768  signature exact, unique
+E72_SIM_OWNER_DONE           E5 c638bfa0 -> c6388e00  signature masked, 4 candidates, one at the neighbours' offset
+E72_SIM_TXN_DONE             E5 c638c270 -> c63890d0  signature exact, unique
+E72_SIM_START                E5 c638cd1f -> c6389b7e  signature exact, unique
+E72_SIM_WAKE                 E5 c638cf17 -> c6389d76  signature exact, unique
+E72_SIM_WAKE_SITE            E5 c638cf36 -> c6389d96  signature exact, unique
+E72_SIM_COLD_RESET           E5 c638d06b -> c6389eca  signature masked, 4 candidates, one at the neighbours' offset
+E72_SIM_POOL                 E5 c638d240 -> c638a0a0  signature exact, unique
+E72_SIM_CTX_LITERAL          E5 c638d46c -> c638a2cc  structure: SIM_POOL + 0x22c, word -> c6832190 -> context c6a447ec (state word < 8)
+E72_INTC_NOP_1               E5 c63b9bba -> c63b6a1a  signature masked, 12 candidates, one at the neighbours' offset
+E72_INTC_NOP_2               E5 c63b9cfa -> c63b6b5a  signature masked, 4 candidates, one at the neighbours' offset
+E72_C6033340_HELPER          E5 c63b9d16 -> c63b6b76  signature exact, unique
+E72_OS_ELAPSED               E5 c63ba434 -> c63b7294  signature exact, unique
+E72_OS_START                 E5 c63ba68f -> c63b74ee  signature masked, unique
+E72_OS_STOP                  E5 c63ba94f -> c63b77ae  signature masked, 2 candidates, one at the neighbours' offset
+E72_OS_REBASE                E5 c63bb852 -> c63b86b2  signature masked, 3 candidates, one at the neighbours' offset
+E72_TIMER_CREATE             E5 c63bb89c -> c63b86fc  signature exact, unique
+E72_TIMER_CANCEL             E5 c63bb954 -> c63b87b4  signature exact, unique
+E72_TIMER_REMAINING          E5 c63bba60 -> c63b88c0  signature exact, unique
+E72_TIMER_NEXT_REMAINING     E5 c63bbb9e -> c63b8a24  signature masked, unique
+E72_FW_SCHEDULE              E5 c63bca37 -> c63b9896  signature masked, unique
+E72_FW_CURRENT_TASK          E5 c63bdbc9 -> c63baa28  signature exact, unique
+E72_FW_SEND_TASK             E5 c63bdbe4 -> c63baa44  signature masked, 3 candidates, one at the neighbours' offset
+E72_FW_RECEIVE               E5 c63bef51 -> c63bbdb0  signature exact, unique
+E72_FW_ALLOCATE              E5 c63c646d -> c63c32cc  signature exact, unique
+E72_FW_RELEASE               E5 c63c69bf -> c63c381e  signature exact, unique
+E72_TASK34_ENTRY             E5 c63c8b75 -> c63c59d4  signature exact, unique
+E72_FW_MDI_EVENT_IRQ         E5 c63c8e0d -> c63c5c6c  signature masked, unique
+E72_FW_MDI_RX_IRQ            E5 c63c8f6d -> c63c5dcc  signature exact, unique
+E72_FW_MDI_TX_IRQ            E5 c63c9031 -> c63c5e90  signature masked, unique
+E72_FW_RING_DUMP             E5 c63c9d30 -> c63c6b90  signature masked, 2 candidates, one at the neighbours' offset
+E72_TASK26_ENTRY             E5 c63ca065 -> c63c6ec4  signature exact, unique
+E72_SIM_TIMER_CREATE         E5 c63d6ec0 -> c63d3d20  signature exact, unique
+E72_SIM_TIMER_CANCEL         E5 c63d6fba -> c63d3e1a  signature exact, unique
+E72_SIM_TIMER_REMAINING      E5 c63d7084 -> c63d3ee4  signature exact, unique
+E72_DELAY                    E5 c63d7ace -> c63d492e  signature masked, unique
+E72_FW_RESET                 E5 c63d7be4 -> c63d4a44  signature masked, unique
+E72_CRIT_EXIT                E5 c63d83cc -> c63d522c  signature exact, unique
+E72_CRIT_ENTER               E5 c63d83da -> c63d523a  signature exact, unique
+E72_IRQ_REGISTER             E5 c63d83e8 -> c63d5248  signature masked, 2 candidates, one at the neighbours' offset
+E72_IRQ_ENABLE               E5 c63d8442 -> c63d52a2  signature masked, 3 candidates, one at the neighbours' offset
+E72_IRQ_DISABLE              E5 c63d8460 -> c63d52c0  signature masked, 3 candidates, one at the neighbours' offset
+E72_FW_ASSERT                E5 c63d8864 -> c63d56c4  signature masked, 3 candidates, one at the neighbours' offset
+E72_HOST_IRQ_BIND            E5 c63ebf44 -> c63e8da4  signature masked, 7 candidates, one at the neighbours' offset
+E72_HOST_V2P                 E5 c63ebfba -> c63e8e1a  structure: HOST_IRQ_BIND + 0x76 (as E5 and E72)
+E72_HOST_SVC_58              E5 c63ec10c -> c63e8f6c  signature masked, 24 candidates, one at the neighbours' offset
+E72_HOST_SVC_5C              E5 c63ec13e -> c63e8f9e  structure: HOST_SVC_58 + 0x32 (as E5 and E72)
+E72_HOST_SVC_60              E5 c63ec17c -> c63e8fdc  structure: HOST_SVC_58 + 0x70 (as E5 and E72)
+E72_HOST_SVC_64              E5 c63ec1ba -> c63e901a  structure: HOST_SVC_58 + 0xae (as E5 and E72)
+E72_HOST_SVC_68              E5 c63ec1f8 -> c63e9058  structure: HOST_SVC_58 + 0xec (as E5 and E72)
+E72_HOST_SVC_MOVS0           E5 c63ec494 -> c63e92f4  signature masked, 6 candidates, one at the neighbours' offset
+E72_ADC_READ                 E5 c63ec534 -> c63e9394  signature exact, unique
+E72_ADC_MAP_LITERAL          E5 c63ec5e0 -> c63e9440  structure: ADC_READ + 0xac, the word points at the 29-byte channel map (c6673d74)
+E72_PMIC_WRITE               E5 c63ec64a -> c63e94aa  signature exact, unique
+E72_PMIC_READ                E5 c63ec6b0 -> c63e9510  signature exact, unique
+E72_SOAK_PRINT_A5            E5 c6563b85 -> 00000000  diagnostics only: 0, E5RT_FW_TRACE is ignored in this mode
+E72_SOAK_INVALIDATE          E5 c6564083 -> 00000000  diagnostics only: 0, E5RT_FW_TRACE is ignored in this mode
+E72_KASUMI_F8_WRAPPER        E5 c66553d5 -> c6651e00  signature exact, unique
+E72_KASUMI_SELECTOR          E5 c6655426 -> c6651e52  signature exact, unique
+E72_KASUMI_BL8_SITE          E5 c6655438 -> c6651e64  signature exact, unique
+E72_KASUMI_HW_BLOCK8         E5 c6655440 -> c6651e6c  signature masked, 2 candidates, one at the neighbours' offset
+E72_KASUMI_F9                E5 c66554c7 -> c6651ef2  signature masked, 3 candidates, one at the neighbours' offset
+E72_KASUMI_F9_BLO            E5 c6655508 -> c6651f34  signature exact, unique
+E72_KASUMI_BL9_SITE          E5 c665551c -> c6651f48  signature exact, unique
+E72_KASUMI_HW_BLOCK9         E5 c6655524 -> c6651f50  signature masked, 163 candidates, one at the neighbours' offset
+E72_KASUMI_F8_BATCH          E5 c6655aac -> c66524d8  signature exact, unique
+E72_KASUMI_CIPHER            E5 c6655c9b -> c66526c6  signature exact, unique
+E72_KASUMI_KEYSCHED          E5 c6655d0f -> c665273a  signature exact, unique
+E72_KASUMI_SW_F8             E5 c6655e59 -> c6652884  signature exact, unique
+E72_KASUMI_SW_F9             E5 c6655f13 -> c665293e  signature exact, unique
+E72_GET_CPSR                 E5 c6658ce4 -> c6655714  signature masked, 5 candidates, one at the neighbours' offset
+E72_CACHE_BARRIER            E5 c6658da4 -> c66557d4  signature exact, unique
+E72_DSP_INVALIDATE           E5 c6658dcc -> c66557fc  signature exact, unique
+E72_STACK_GUARDS             E5 c6672564 -> c666ed00  structure: task table - 0x4bc (as E5), 48 data pointers, first step = size0
+E72_CODE_END                 E5 c66adffe -> c66adffe  layout: same 0x3ae000 code window
+E72_RAMDRIVE_TABLE           E5 c6823f3c -> c6823ef0  structure: the table the runtime compares against
+E72_SBIF_CONTROL             E5 c682baa4 -> c682b9b4  data -0xf0 (verified: SCHED, secure table, MDI list; the others by the same shift)
+E72_SECURE_TABLE_PTR         E5 c6831104 -> c6831014  data -0xf0 (verified: SCHED, secure table, MDI list; the others by the same shift)
+E72_OS_TABLE                 E5 c6832e8c -> c6832d9c  data -0xf0 (verified: SCHED, secure table, MDI list; the others by the same shift)
+E72_COPIED_POOL              E5 c683496c -> c683487c  data -0xf0 (verified: SCHED, secure table, MDI list; the others by the same shift)
+E72_SCHED                    E5 c6835c3c -> c6835b4c  data -0xf0 (verified: SCHED, secure table, MDI list; the others by the same shift)
+E72_HOST_QUEUE               E5 c6836838 -> c6836748  data -0xf0 (verified: SCHED, secure table, MDI list; the others by the same shift)
+E72_MDI_STATE                E5 c683a440 -> c683a350  data -0xf0 (verified: SCHED, secure table, MDI list; the others by the same shift)
+E72_PMIC_IRQ_TABLE           E5 c683d280 -> c683d190  data -0xf0 (verified: SCHED, secure table, MDI list; the others by the same shift)
+E72_FW_TRACE_FLAGS           E5 c685978c -> 00000000  diagnostics only: 0, E5RT_FW_TRACE is ignored in this mode
+
+UNRESOLVED (0): none

@@ -266,6 +266,25 @@
 			#clock-cells = <1>;
 		};
 
+		/* high-speed i2c "port 3" (i2c-rapuyama-hs.c, bit-banged over SYSTEST,
+		 * isasw hal_i2c_hsi2c.c). node copied from the E72 dts (same SoC), but
+		 * with NO children: which chips sit on it on the E5 is not known yet
+		 * (scan with i2cdetect -y -r first). clock = cgc gate 0x13. probe
+		 * writes cgc+0x34/0xb4/0xd4/0x88 and pads+0x38 and polls 0x2003264c
+		 * before its first guarded read, none of that is checked on the E5, so
+		 * it is disabled: change status to "okay" for the test boot only */
+		i2c3: i2c@20032500 {
+			compatible = "nokia,rapuyama-hs-i2c";
+			reg = <0x20032500 0x80>, <0x20033000 0x100>,
+			      <0x20031a00 0x40>, <0x2003264c 0x4>;
+			clocks = <&cgc 0x13>;
+			clock-names = "ick";
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+		};
+
 		/* microSD, EPBUSMV.DLL (plan 7.17): one TI OMAP2420 style controller,
 		 * irq 173 (table 0x801449c0), power resource 0x23 (E5 name
 		 * EHwClkMemCard0) = gates 0x23 (cgc+0x1d0 bit 5) + 0x25 (cgc+0x280

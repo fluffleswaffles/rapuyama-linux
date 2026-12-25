@@ -18,6 +18,13 @@
 #   KMS=1    DRM/KMS display instead of the E5 fbdev
 #   CELL=1   the cellular kernel of build-e5.sh: modem, Phonet, ISI, the SIM bridge
 #            module, e5-cell.dts and e5-3g.dtb. Default 0 = the wifi-only kernel
+#   AUDIO=1  (with CELL=1) also the ACodec clock module (rapuyama-acodec-clock.ko)
+#
+# Cellular runtime (userspace of the modem, built with the same cross gcc, static):
+#   make runtime        e5rt pnping e5gprs regpeek simprobe + e5mem.ko  -> $(KOUT)/runtime
+#   make audio          e5pcm (test tone)     needs AUDIO_DIR=<dir with the audio sources, see below>
+#   make audiod         e5-audiod (ALSA loopback -> DSP ring, with the audio tap) + e5-tapdump (records the tap)
+#   make runtime-pack   $(KOUT)/e5-runtime.tar: all of the above + the modules + e5-runtime.sh
 
 SHELL       := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -145,9 +152,20 @@ endif
 CELL_DISABLE ?= VMSPLIT_3G
 CELL_ENABLE  ?= VMSPLIT_3G25 PHONET RAPUYAMA_ISI SOC_RAPUYAMA_MDI
 CELL_MODULE  ?= RAPUYAMA_SIM_BRIDGE
+AUDIO ?= 0
+# AUDIO=1: the sound core + the loopback card (snd-aloop, the ALSA side apps play to) as modules.
+# ACODEC_SRC = path of acodec-clock.c (from the e72 tree): the clock module is then built out of
+# tree (like e5mem.ko, no kernel source edit) and packed by runtime-pack. Without ACODEC_SRC the
+# kernel's own RAPUYAMA_ACODEC_CLOCK symbol is asked for (only exists if the tree has the driver)
+ACODEC_SRC ?= $(HERE)/audio/acodec-clock.c 
+AUDIO_MODULE ?= $(if $(filter 1,$(AUDIO_BUILTIN)),,SOUND SND SND_ALOOP) $(if $(strip $(ACODEC_SRC)),,RAPUYAMA_ACODEC_CLOCK)
+# AUDIO_BUILTIN=1: sound core + snd-aloop built into the kernel (=y): the loopback card exists from
+# boot, no insmod chain. Costs a little kernel size that can never be freed
+AUDIO_BUILTIN ?= 1
+AUDIO_BUILTIN_E ?= SOUND SND SND_ALOOP
 CELL_D := $(if $(filter 1,$(CELL)),$(CELL_DISABLE))
-CELL_E := $(if $(filter 1,$(CELL)),$(CELL_ENABLE))
-CELL_M := $(if $(filter 1,$(CELL)),$(CELL_MODULE))
+CELL_E := $(if $(filter 1,$(CELL)),$(CELL_ENABLE) $(if $(and $(filter 1,$(AUDIO)),$(filter 1,$(AUDIO_BUILTIN))),$(AUDIO_BUILTIN_E)))
+CELL_M := $(if $(filter 1,$(CELL)),$(CELL_MODULE) $(if $(filter 1,$(AUDIO)),$(AUDIO_MODULE)))
 FDTPUT ?= fdtput
 FDTGET ?= fdtget
 
@@ -165,6 +183,28 @@ KCFG_ARGS = --keep-case \
 	$(addprefix -e ,$(_KE) $(SLIM_E) $(CELL_E) $(KCFG_ENABLE_EXTRA)) \
 	$(addprefix -m ,$(CELL_M)) \
 	$(KCFG_FW) $(SLIM_R) --set-str INITRAMFS_SOURCE "$(INITRAMFS_LIST)" $(KCFG_RAW)
+
+# ------------------------------------------------------- cellular runtime (e5-cell)
+# plain static binaries with the cross gcc (the upstream script uses clang + an alpine
+# sysroot; the sources need nothing clang specific). Needs a libc for the target:
+#   $(CROSS_COMPILE)gcc -print-file-name=libc.a   must print a path, not just "libc.a"
+E5CELL     ?= $(TOP)/linux/e5-cell
+RT_OUT     ?= $(OUT)/runtime
+RT_CC      ?= $(CROSS_COMPILE)gcc
+RT_CFLAGS  ?= -static -marm -march=armv6kz -O2 -Wall -Wextra -pthread
+# fw 071.003 (your phone): FW071DIR = the directory with e5_fw071003.h and e5_fw071003_check.h made by
+# e5-fw-gen071.py; the sim/ sources must be the 071-mode copies. Unset = the E5 fw 101.003 build.
+FW071DIR   ?= $(E5CELL)/gen071
+ifneq ($(FW071DIR),)
+RT_CFLAGS  += -DE5_FW071003 -I $(FW071DIR)
+endif
+RT_PROGS   ?= pnping e5gprs regpeek simprobe
+RT_SIM_SRC ?= $(addprefix $(E5CELL)/sim/,e5rt-sim.c sim_runtime.c os_timer_runtime.c \
+              identity_runtime.c kasumi_runtime.c e72rr.c)
+RT_SCRIPT  ?= $(E5CELL)/e5-runtime.sh
+# the audio test programs live outside the repo for now (e72-linux/audio): point AUDIO_DIR at it
+AUDIO_DIR  ?= $(HERE)/audio
+RT_PACK    := $(RT_OUT)/pack
 
 # ---------------------------------------------------------------- userspace
 BUSYBOX     ?= $(DL)/busybox-armv5l
@@ -290,6 +330,7 @@ need_cross = @[ -n "$(CROSS_COMPILE)" ] && command -v $(CROSS_COMPILE)gcc >/dev/
 	echo "no ARM cross compiler: install one or run  make CROSS_COMPILE=<prefix>-" >&2; exit 1; }
 
 .PHONY: all kernel dtb dtb-3g modules rootfs keyd initramfs-list busybox config menuconfig \
+        runtime tapdump audio audiod runtime-pack \
         clean clean-rootfs clean-sysroot distclean help vars FORCE
 FORCE:
 
@@ -444,6 +485,95 @@ ifeq ($(KEYD_TEST),1)
 endif
 	$(KEYD_CC) -o $@ $(KEYD_DIR)/main.c $(KEYD_DIR)/core.c
 
+# ------------------------------------------------------------ cellular runtime
+runtime: $(RT_OUT)/e5rt $(addprefix $(RT_OUT)/,$(RT_PROGS)) $(RT_OUT)/e5mem.ko $(if $(strip $(ACODEC_SRC)),$(RT_OUT)/rapuyama-acodec-clock.ko)
+	@ls -la $(RT_OUT)
+
+# e5rt = the sim runtime (what registers and carries data on the phone)
+$(RT_OUT)/e5rt: $(RT_SIM_SRC) $(wildcard $(E5CELL)/sim/*.h) $(if $(FW071DIR),$(wildcard $(FW071DIR)/*.h))
+	$(need_cross)
+	mkdir -p $(@D)
+	$(RT_CC) $(RT_CFLAGS) -I $(E5CELL)/sim -o $@ $(RT_SIM_SRC)
+
+$(addprefix $(RT_OUT)/,$(RT_PROGS)): $(RT_OUT)/%: $(E5CELL)/%.c
+	$(need_cross)
+	mkdir -p $(@D)
+	$(RT_CC) $(RT_CFLAGS) -o $@ $<
+
+# e5mem.ko: read-only debugfs view of the preserved ISASW/DSP memory. Built against
+# this kernel's tree ($(OUT)), so it needs the kernel configured (kernel is order-only:
+# built first if missing, never forces a rebuild of the module)
+$(RT_OUT)/e5mem.ko: $(E5CELL)/e5mem/e5mem.c $(E5CELL)/e5mem/Kbuild | kernel
+	$(need_cross)
+	mkdir -p $(RT_OUT)/e5mem-build
+	cp $(E5CELL)/e5mem/e5mem.c $(E5CELL)/e5mem/Kbuild $(RT_OUT)/e5mem-build/
+	$(KMAKE) modules_prepare
+	$(KMAKE) M=$(RT_OUT)/e5mem-build KBUILD_MODPOST_WARN=1 modules
+	cp $(RT_OUT)/e5mem-build/e5mem.ko $@
+
+# rapuyama-acodec-clock.ko, out of tree from ACODEC_SRC (the e72 acodec-clock.c, unchanged). Needs
+# the kernel built with the cgc clock provider; the dts node is optional (see the file header)
+$(RT_OUT)/rapuyama-acodec-clock.ko: $(ACODEC_SRC) | kernel
+	$(need_cross)
+	mkdir -p $(RT_OUT)/acodec-build
+	cp $(ACODEC_SRC) $(RT_OUT)/acodec-build/rapuyama-acodec-clock.c
+	echo 'obj-m += rapuyama-acodec-clock.o' > $(RT_OUT)/acodec-build/Kbuild
+	$(KMAKE) modules_prepare
+	$(KMAKE) M=$(RT_OUT)/acodec-build KBUILD_MODPOST_WARN=1 modules
+	cp $(RT_OUT)/acodec-build/rapuyama-acodec-clock.ko $@
+
+# audio programs. AUDIO_DIR holds: e72pcm.c e72-audiod.c e72-tapdump.c dsppcm.c dsppcm.h audiotap.c
+# audiotap.h (the file names are the e72 tree's, the programs built from them are called e5-*)
+PCM_BIN     := $(RT_OUT)/e5pcm
+AUDIOD_BIN  := $(RT_OUT)/e5-audiod
+TAPDUMP_BIN := $(RT_OUT)/e5-tapdump
+AUDIO_BINS  := $(PCM_BIN) $(AUDIOD_BIN) $(TAPDUMP_BIN)
+ifneq ($(strip $(AUDIO_DIR)),)
+
+# e5pcm: test tone through the DSP ring (-lm for the sine)
+audio: $(PCM_BIN)
+$(PCM_BIN): $(AUDIO_DIR)/e72pcm.c $(AUDIO_DIR)/dsppcm.c $(AUDIO_DIR)/dsppcm.h
+	$(need_cross)
+	mkdir -p $(@D)
+	$(RT_CC) $(RT_CFLAGS) -I $(AUDIO_DIR) -o $@ $(AUDIO_DIR)/e72pcm.c $(AUDIO_DIR)/dsppcm.c -lm
+
+# e5-tapdump: records what e5-audiod's tap carries into a WAV file (no kernel headers needed)
+tapdump: $(TAPDUMP_BIN)
+$(TAPDUMP_BIN): $(AUDIO_DIR)/e72-tapdump.c $(AUDIO_DIR)/audiotap.h
+	$(need_cross)
+	mkdir -p $(@D)
+	$(RT_CC) $(RT_CFLAGS) -I $(AUDIO_DIR) -o $@ $(AUDIO_DIR)/e72-tapdump.c
+
+# e5-audiod: the ALSA bridge daemon (the loopback card -> the DSP ring, plus the tap). It uses
+# <sound/asound.h>, which a cross toolchain usually lacks: the kernel's own headers are installed once
+# (-idirafter, so the libc's headers keep priority). `make audiod` builds it together with e5-tapdump
+audiod: $(AUDIOD_BIN) $(TAPDUMP_BIN)
+$(AUDIOD_BIN): $(AUDIO_DIR)/e72-audiod.c $(AUDIO_DIR)/audiotap.c $(AUDIO_DIR)/audiotap.h \
+               $(AUDIO_DIR)/dsppcm.c $(AUDIO_DIR)/dsppcm.h | kernel
+	$(need_cross)
+	mkdir -p $(@D)
+	$(KMAKE) headers_install INSTALL_HDR_PATH=$(RT_OUT)/khdr >/dev/null
+	$(RT_CC) $(RT_CFLAGS) -idirafter $(RT_OUT)/khdr/include -I $(AUDIO_DIR) -o $@ \
+		$(AUDIO_DIR)/e72-audiod.c $(AUDIO_DIR)/audiotap.c $(AUDIO_DIR)/dsppcm.c
+else
+audio audiod tapdump:
+	@echo "set AUDIO_DIR=<dir with e72pcm.c e72-audiod.c e72-tapdump.c dsppcm.c/.h audiotap.c/.h>" >&2; exit 1
+endif
+
+# one tar for the phone: tar xf e5-runtime.tar -C /usr/libexec/e5   (or anywhere, the script uses its own dir)
+runtime-pack: runtime $(if $(filter 1,$(CELL)),modules) $(if $(strip $(AUDIO_DIR)),audio $(if $(filter 1,$(AUDIO)),audiod))
+	rm -rf $(RT_PACK); mkdir -p $(RT_PACK)
+	cp $(RT_OUT)/e5rt $(RT_OUT)/e5mem.ko $(addprefix $(RT_OUT)/,$(RT_PROGS)) $(RT_PACK)/
+	@for f in $(OUT)/drivers/misc/rapuyama_sim.ko $(OUT)/drivers/soc/rapuyama/rapuyama-acodec-clock.ko \
+	          $(RT_OUT)/rapuyama-acodec-clock.ko \
+	          $(if $(filter 1,$(AUDIO_BUILTIN)),,$(OUT)/sound/soundcore.ko $(OUT)/sound/core/snd.ko $(OUT)/sound/core/snd-timer.ko $(OUT)/sound/core/snd-pcm.ko $(OUT)/sound/drivers/snd-aloop.ko) \
+	          $(AUDIO_BINS) $(RT_SCRIPT); do \
+		if [ -f $$f ]; then cp $$f $(RT_PACK)/; else echo "note: $$f not found, not packed"; fi; \
+	done
+	chmod +x $(RT_PACK)/* 2>/dev/null || true
+	tar -C $(RT_PACK) -cf $(OUT)/e5-runtime.tar .
+	@ls -la $(OUT)/e5-runtime.tar; tar -tf $(OUT)/e5-runtime.tar
+
 # ------------------------------------------------------------------- housekeeping
 clean:
 	rm -rf $(OUT)
@@ -469,16 +599,21 @@ vars:
 	@echo "KEYD          = $(KEYD)   (HOST_CC=$(HOST_CC) KEYD_CC=$(KEYD_CC): $$(command -v $(KEYD_CC) || echo NOT FOUND))"
 	@echo "KEYD_LD       = $(KEYD_LD)   KEYD_BIN = $(KEYD_BIN)"
 	@echo "OFFLINE       = $(OFFLINE)"
-	@echo "SLIM          = $(SLIM)   KMS = $(KMS)   KMS_DRIVER = $(KMS_DRIVER)   CELL = $(CELL)"
+	@echo "SLIM          = $(SLIM)   KMS = $(KMS)   KMS_DRIVER = $(KMS_DRIVER)   CELL = $(CELL)   AUDIO = $(AUDIO)"
+	@echo "RUNTIME       = $(E5CELL) -> $(RT_OUT)   cc: $(RT_CC) $(RT_CFLAGS)"
+	@echo "AUDIO_DIR     = $(AUDIO_DIR)   ACODEC_SRC = $(ACODEC_SRC)"
 
 help:
 	@echo 'targets: all kernel dtb dtb-3g modules rootfs keyd initramfs-list busybox config menuconfig'
+	@echo '         runtime audio audiod tapdump runtime-pack   (cellular runtime, see the top of this file)'
 	@echo '         clean clean-rootfs clean-sysroot distclean vars help'
 	@echo 'toolchain : CROSS_COMPILE DTC PYTHON HOST_CC KEYD_CC APK'
 	@echo 'paths     : KSRC KOUT DTS KCONFIG_BASE WORK DL ROOTFS BUSYBOX'
 	@echo 'kernel    : KCFG_ENABLE_EXTRA KCFG_DISABLE_EXTRA KCFG_RAW E5_WLAN_FW'
 	@echo '            SLIM=1|0 (slim config, default 1)  KMS=1 KMS_DRIVER=<kconfig names> (DRM/KMS instead of fbdev)'
 	@echo '            CELL=1|0 (cellular kernel: e5-cell.dts, e5-3g.dtb, rapuyama_sim.ko, default 0)'
+	@echo '            AUDIO=1 (with CELL=1: + rapuyama-acodec-clock.ko)'
+	@echo 'runtime   : E5CELL RT_OUT RT_CC RT_CFLAGS RT_PROGS RT_SCRIPT AUDIO_DIR FW071DIR'
 	@echo 'userspace : ALPINE_PKGS ALPINE_REL ALPINE_MIRROR PRUNE PRUNE_ROOTS KEYD'
 	@echo 'apk       : APK APK_USERMODE=auto|yes|no APK_FLAGS APK_FLAGS_EXTRA OFFLINE=1'
 	@echo 'initramfs : INITRAMFS_FILES_EXTRA INITRAMFS_DIRS_EXTRA INITRAMFS_APPEND INIT_SH KMAP XKB'
@@ -486,4 +621,5 @@ help:
 	@echo '            make ALPINE_PKGS="musl busybox nano" PRUNE=no rootfs'
 	@echo '            make KOUT=$(HERE)/build-e5-kms KMS=1 KMS_DRIVER=DRM_<his driver>'
 	@echo '            make KOUT=$(HERE)/build-e5-cell CELL=1'
+	@echo '            make KOUT=$(HERE)/build-e5-cell CELL=1 AUDIO=1 AUDIO_DIR=~/e72-linux/audio runtime-pack'
 	@echo '            put permanent settings in $(HERE)/local.mk'
