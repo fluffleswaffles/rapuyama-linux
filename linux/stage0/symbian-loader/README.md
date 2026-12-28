@@ -1,50 +1,60 @@
-# runblob loader
+# e6bfix
 
-Kernel-side LDD that loads raw (non-E32) ARM code into executable kernel memory
-and runs it. Started as milestone 0 (run `../blob.bin`), now it also holds the
-trampoline tests, the fb/watchdog experiments and the zImage booter.
+The only boot app. It runs in Symbian, loads Linux into RAM and starts it. If your phone needs something else, extend e6bfix. Don't write another boot app.
+
+It has two parts: an app (`boot_app.cpp`) and a kernel driver (`runblob_ldd.cpp`).
+
+## What it does
+
+1. Checks the firmware. Only 111.140.0058 is accepted.
+2. Checks that `E:\Image` and `E:\e6.dtb` exist and fit.
+3. Reads the IMEI and the Wi-Fi address from Symbian. The IMEI goes to the modem in Linux and is never logged.
+4. Takes a free block of RAM.
+5. Copies both files into the block and asks whether to start.
+6. Closes the network connections, stores the time and jumps to Linux.
+
+It writes `E:\boot.log` after every step.
+
+## How it finds RAM
+
+Linux needs one block without gaps, between `0x11600000` and `0x1a000000`. e6bfix tries 160 MB first and goes down to 32 MB. If nothing fits, it asks Symbian to move memory around and tries twice more. The rules are in `boot_alloc.h`.
+
+If it still fails you get error -4. A freshly started phone with no apps open works best.
+
+## Options
+
+| Option | Who uses it | What it does |
+| --- | --- | --- |
+| `headless` | Scripts | No questions |
+| `hold` | The yamaCFW boot menu | Takes only 32 MB, waits until Symbian has started the modem, then jumps on a signal |
 
 ## Files
-| File | Role |
-|---|---|
-| `runblob_ldd.cpp` | the driver, all the controls below |
-| `runblob.h` | shared channel interface (`RRunBlob`) |
-| `boot_app.cpp` | e6bfix: loads `E:\Image` + `E:\e6.dtb` and calls `Boot` |
-| `boot_alloc.h` | e6bfix block policy (which RAM block Linux boots in), no Symbian calls |
-| `test_boot_alloc.cpp` / `test_boot_alloc.sh` | host test of that policy with a fake allocator (ASan/UBSan) |
 
-The asm payloads (`blob.S`, `stub2.S`, `tramp3.S`, `fakekern.S`, `takeover.S`,
-`../../boot/tramp_boot.S`) get built by `../Makefile` into `.hdr` byte arrays the
-driver includes. `build_app.sh` runs `make` itself.
+| File | What it is |
+| --- | --- |
+| `boot_app.cpp` | The app |
+| `boot_alloc.h` | Which RAM block to take |
+| `factory_identity.h` | Reads the IMEI and the Wi-Fi address |
+| `runblob_ldd.cpp`, `runblob.h` | The driver and its interface |
+| `timer_capture.h` | Diagnostics, not part of a normal build |
+| `build_app.sh` | Builds the `.sis` |
+| [`../../boot/tramp_boot.S`](../../boot/tramp_boot.S) | The jump itself |
 
-## Controls
-| Control | What | Status |
-|---|---|---|
-| `RunBlob` | copy `blob.bin` into an exec page, run it, return 32 words (sig + cp15 ids) | works |
-| `IdentityTest` | build + check a 1:1 section mapping, mmu stays on | works |
-| `TrampTest` | jump to `stub2`: mmu off, phys write, mmu back on | works |
-| `FullTramp` | `tramp3` hands off to `fakekern` at `+0x8000` with boot regs, comes back | works but ~50% flaky (cache/tlb race) |
-| `FbFill` | fill ram through an existing kernel va (framebuffer hunt) | found the fb at `0x10480000` |
-| `Takeover` | ONE-WAY: mmu off, loop filling fb candidates | screen doesn't update (command-mode panel) |
-| `AllocBoot` / `LoadChunk` / `Boot` | zImage booter, see `../../boot/README.md` | boots; PA_SWD reset fixed on E6 (22.10.2026) |
-| `TimedDiff` | read A, spin, read B -> free-running counters | built, not run yet |
-| `SecureTrace` | one-way watchdog-fed loop; logs fast-counter gaps to reserved RAM | build/run below |
-
-## DSP snapshot at the handoff
-Right before the jump (interrupts off) `Boot` copies the first 8 KB of the DSP SRAM page
-(`0x30000000`) to `0x1f0f6000` (ramcon reservation, after the ISAH block, before the flight
-recorder): header `'DSPS'`, version, fast counter, bytes, `0x200330a0`, mapping result, then the
-data at `+0x20`. Linux reads it with `peek 0x1f0f6000 0x2000 1 0`, `work/tools/dsp-snap.py`
-decodes it.
+The driver still has test functions from the first weeks, such as `FbFill`, `Takeover` and `HookInstall`. e6bfix doesn't call them. Don't run them without reading the code, because some never return or write to unknown memory.
 
 ## Build
-`megabuild.sh` builds e6bfix through the CFW build:
-```
+
+`megabuild.sh` builds e6bfix together with yamaCFW. To build it alone, inside the container from the [`Dockerfile`](../../../Dockerfile):
+
+```sh
 RB_DEFS=-DRB_IMAGE_BOOT ./build_app.sh e6bfix boot_app.cpp 0xe1000024
 ```
-Needs `<kernel/cache.h>` in `driver/stage/` (`driver/mkstage.sh` puts it there).
 
-## If it goes wrong
-- **Reboot / no file:** check the `.log` on `E:`, it's flushed after every step.
-- Get out of a reboot loop by uninstalling the package (or delete `C:\sys\bin\runblob.ldd`).
-- One-way controls (`Takeover`, `Boot`) never return, battery pull to recover.
+`-DRB_ANY_FIRMWARE` turns the firmware check off. It is only for the first tests of a port on your own phone. Never give that build to anyone.
+
+## Adding a phone
+
+1. Add the ROM's build time and size to the check in `boot_app.cpp`, next to the existing values. Keep the old ones working.
+2. Check every fixed address in `runblob_ldd.cpp` against your firmware.
+3. Find out which RAM the modem uses and change the limits in `boot_alloc.h` if they differ.
+4. Test that the E6 still starts.

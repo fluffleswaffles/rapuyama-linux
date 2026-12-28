@@ -1,144 +1,170 @@
-
 # rapuyama-linux
 
-<img src="docs/rapuyama-linux.png" alt="logo" width="200">
+<img src="docs/rapuyama-linux.png" alt="rapuyama-linux logo" width="200">
 
 **A Linux bring-up for the RapuYama hardware platform replacing Symbian at runtime.**
 
-[**Join us on Telegram!**](https://t.me/+6vKq4FpqX_JhYjk6)
+[Website](https://fluffleswaffles.github.io/rapuyama-linux/) | [Install](https://fluffleswaffles.github.io/rapuyama-linux/install.html) | [Releases](https://github.com/fluffleswaffles/rapuyama-linux/releases) | [**Join us on Telegram!**](https://t.me/+6vKq4FpqX_JhYjk6)
 
-This project takes over the phone from a running Symbian installation, hands control to an ARM Linux kernel, and brings up the RapuYama application SoC.
-It combines Symbian-side loaders and hardware probes, reverse engineering of Nokia's firmware, and experimental Linux drivers.
+---
 
-> **Current status: Linux runs Wayland and GLES 2 on the phone.** The kernel boots the Broadcom VideoCore itself, powers the LCD panel up and drives it as a small KMS device: yamashell runs on the phone's own display, typed on the hardware keypad, with a working touchscreen. Userspace GLES 2 is rendered by the VideoCore's own GL server through `libvcgl` (a turning triangle at 170-250 fps, textures work). An interactive shell also runs over USB serial.
+## Supported devices
 
-The former 240-second reset is **fixed on the Nokia E6**: Linux now services the secure PA_SWD watchdog. Kernel #196 completed four successful calls through 648 seconds on hardware. Enable it with `e6.swd=1`; it is currently opt-in.
+| Phone | Branch | Firmware | Maintainer | Status |
+| --- | --- | --- | --- | --- |
+| Nokia E6 (RM-609) | [`main`](https://github.com/fluffleswaffles/rapuyama-linux/tree/main) | 111.140.0058 only | [@fluffleswaffles](https://github.com/fluffleswaffles) | [Status page](https://fluffleswaffles.github.io/rapuyama-linux/phones/e6.html) |
+| Nokia E5 (RM-632) | [`e5-port`](https://github.com/fluffleswaffles/rapuyama-linux/tree/e5-port) | 101.003 | [@Kapina-Dev](https://github.com/Kapina-Dev) | [Status page](https://fluffleswaffles.github.io/rapuyama-linux/phones/e5.html) |
+| Nokia E5 (RM-632) | [`jm-e5-alt`](https://github.com/fluffleswaffles/rapuyama-linux/tree/jm-e5-alt) | 071.003 | [@JigokuMaster](https://github.com/JigokuMaster) | [Status page](https://fluffleswaffles.github.io/rapuyama-linux/phones/e5.html) |
 
-## Milestones
+Please check your version (dial `*#0000#` in Symbian) before trying rapuyama-linux. If your version doesn't match 111.140.0058, it'll fail to boot. Support for more FW versions is coming soon.
 
-| Date | Milestone |
+What works (E6):
+
+| | |
 | --- | --- |
-| 13.10.2026 | Kernel boots through to BusyBox `/init` |
-| 13.10.2026 | Interactive shell over the USB gadget serial port |
-| 14.10.2026 | First image on the E6 panel from Linux: VideoCore booted by the kernel, `/dev/fb0` + fbcon ([notes](docs/videocore-display.md)) |
-| 18.10.2026 | `e6bfix` loader boots the uncompressed `Image` in place, big kernels boot every time ([notes](linux/boot/README.md#e6bfix-boot-the-image-in-place-18102026)) |
-| 18.10.2026 | Wayland on the phone: weston + foot on the VideoCore KMS driver, gfx DMA + RGB565 (~9-16 fps) ([notes](docs/videocore-display.md#wayland-runs-on-the-phone-since-18102026)) |
-| 18.10.2026 | Hardware keypad: TC3589x on I2C, own polled driver + E6 xkb layout |
-| 19.10.2026 | First frame rendered by the VideoCore GL server, then GLES 2 from userspace through `libvcgl` + `/dev/vc-khrn` ([notes](docs/videocore-display.md#drawing-on-the-videocore-works-since-19102026)) |
-| 19.10.2026 | Touchscreen: Atmel maXTouch on I2C, multitouch |
-| 22.10.2026 | SD card and internal eMMC work under Linux, btrfs rootfs on the card ([notes](docs/driver-re.md#sd--mmc-epbusmvdll)) |
-| 22.10.2026 | 240-second reset fixed: PA_SWD secure watchdog serviced from Linux, four successful calls through 648 s |
-| 01.11.2026 | First sound during a real outgoing modem call, with the sandboxed ISASW runtime |
+| Works | Display and GLES 2, touchscreen, keyboard, power key, Wi-Fi, Bluetooth (pairing, music and files), camera (photos and video), sound and headphone jack, charging, sensors, vibration, memory card |
+| Works with rough edges | Calls, SMS and mobile data, but the modem can still lose service |
+| Missing | Calls over Bluetooth, WPA3 |
 
-## The hardware
+Linux runs from RAM. Everything will be gone after a reboot. An installed system is [planned](docs/full-install.md).
 
-| Component | What we know |
-| --- | --- |
-| Application CPU | ARM1176JZF-S, ARMv6K |
-| SoC | Nokia RapuYama |
-| RAM | 256 MiB at physical `0x10000000` |
-| Display | Broadcom BCM2727B1 / VideoCore III, 640x480 panel (id `01 8b 79`), driven over the ViSSI host bus |
-| Input | Toshiba TC3589x keypad (I2C `0x44`), Atmel maXTouch touchscreen (I2C `0x4a`) |
-| Storage | removable microSD + internal HYNIX eMMC on two TI OMAP style MMC controllers |
-| Boot environment | Symbian^3 / EKA2, with a one-way handoff to Linux |
-| Kernel | Linux 6.12, built for ARMv6 |
+## Planned support
 
-This is a device-specific port, not a generic EKA2 compatibility layer. Some work may carry over to other phones using the same SoC, but each model still needs its own board description, memory and boot validation, and peripheral bring-up.
+These phones have matching hardware:
 
-## What is here
+- **Next:** Nokia E7
+- **Later:** Nokia N8, C7, C6-01, X7, T7, 801T, 603, 700, 701, 808 PureView, 600, X5-01, C5-00 5MP (RM-745) and Vertu Constellation T
 
-- **Symbian takeover and probes** - inspect memory mappings and peripheral registers, run small ARM payloads, and transfer control to Linux.
-- **Linux kernel port** - an ARMv6 kernel configuration plus experimental RapuYama support for interrupt handling, timers, GPIO, clocks, watchdog, UART, and other peripherals.
-- **VideoCore display driver** - boots the BCM2727B1 with Nokia's firmware (extracted from your own ROM dump), speaks VCHI to it, powers the panel up like Symbian and exposes a KMS device (`/dev/dri/card0`, `/dev/fb0` with fbcon) and the `/dev/vc-khrn` channel yamashell renders through.
-- **GLES 2 on the VideoCore** - `/dev/vc-khrn` in the display driver passes KHRN/DISP messages to the VideoCore's own GL server, `linux/vc-khrn/libvcgl.so` is the EGL 1.4 + GLES 2 client library for it.
-- **Input drivers** - polled TC3589x keypad and maXTouch touchscreen drivers, keypad layout in `linux/initramfs/xkb-e6`.
-- **Secure watchdog bridge** - services the PA_SWD watchdog from Linux so the phone no longer resets after 240 seconds.
-- **Symbian display-stack emulator** - runs Nokia's display drivers from the ROM in Unicorn and records every message they send to the VideoCore; the Linux driver replays those sequences.
-- **RAM-backed early logging** - preserve early kernel output in reserved RAM so it can be retrieved after a failed boot, even without a serial console.
-- **Hardware notes** - reverse-engineering results from firmware analysis and live probes.
+The [website](https://fluffleswaffles.github.io/rapuyama-linux/) also lists phones that are uncertain or unlikely. To start a port, read the [porting guide](docs/porting-guide.md) and say hi on Telegram first, so two people don't do the same work twice.
 
-The basic boot, timer/IRQ path, initramfs userspace, USB serial shell, the VideoCore display with yamashell and GLES 2, keypad, touchscreen, MMC enumeration and the secure watchdog bridge have been exercised on the phone. Other devices and drivers remain experimental, their presence in the tree does not imply that they have been validated on hardware.
+---
 
-Ideas for future development, including running Symbian, Java ME and older Android applications on Linux, are in [future ideas](docs/future-ideas.md).
-
-## Build the Symbian loaders and probes
-
-Use the Symbian build container for GCCE,
-elf2e32_next and SIS packaging without installing the legacy tools on the host.
-
-## Build
-
-`megabuild.sh` builds everything into `out/<date>-build_<n>/`: the kernel `Image` with its rootfs, `e6.dtb` (daily) and `e6-mdi.dtb` (without shallow idle), and, when the private `work/e6cfw` tree is there, `e6bfix.sis`, the CFW flash set (`cfw/`) and the CFW module zip. Intermediates stay in `work/megabuild`.
+## How to build
 
 ```sh
+git clone https://github.com/fluffleswaffles/rapuyama-linux.git
+cd rapuyama-linux
 git submodule update --init --depth 1 linux/kernel/linux linux/yamashell
 ./megabuild.sh
 ```
 
-It needs `arm-linux-gnu-gcc` 16 and clang, and these inputs that are not in the repository: `work/ghidra/kern/kern.bin` (the phone's kernel ROM, `KERN_BIN=`; the VideoCore firmware comes out of it, see [ROM analysis](docs/rom-analysis.md)), `work/vcfs/vc/fs` (the camera's files, `VCFS=`), `work/dl/busybox-armv5l` (`BUSYBOX=`) and `work/blobs` (`sim_bridge.ko`, `audio_clock.ko` and `phonet-client`, which have no source; `BLOBS=`). The Alpine packages are downloaded on the first run. Copy `Image` and `e6.dtb` to the phone as `E:\Image` and `E:\e6.dtb` and boot them with `e6bfix.sis`.
+`megabuild.sh` builds the userspace, the Alpine root filesystem, the kernel and the device trees into `out/<date>-build_<n>/`. The first run downloads the Alpine packages. You need `arm-linux-gnu-gcc` 16, clang, LLVM, `wayland-scanner`, python3 and the usual kernel build tools.
 
-## Boot flow
+> [!IMPORTANT]
+> A fresh clone can't build a full image yet. These inputs are not in the repository:
+
+| Input | Override | What it is |
+| --- | --- | --- |
+| `work/ghidra/kern/kern.bin` | `KERN_BIN=` | The kernel ROM of your own phone. The VideoCore firmware is cut out of it, see [ROM analysis](docs/rom-analysis.md) |
+| `work/vcfs/vc/fs` | `VCFS=` | The camera files from the same firmware |
+| `work/dl/busybox-armv5l` | `BUSYBOX=` | A static BusyBox |
+| `work/blobs` | `BLOBS=` | Helper binaries. `audio_clock.ko` and `phonet-client` have no source yet |
+
+If yamaCFW is checked out in `work/e6cfw`, the same run also builds `e6bfix.sis` and the firmware files to flash. The Symbian parts build in a container with the old GCCE toolchain, see [`Dockerfile`](Dockerfile).
+
+## How it works
 
 ```text
-Symbian
-  |_ e6bfix.sis / e6calb.sis
-       |_ allocates the biggest free physical block
-       |_ loads E:\Image (uncompressed) at block + 0x8000, E:\e6.dtb at block + 0x1f00000
-       |_ prepares the handoff (MMU and caches off)
-       |_ jumps to the Linux ARM kernel
-            |_ early log is captured in reserved RAM
+Symbian starts the phone, the modem and the secure services
+  |_ boot menu (yamaCFW) or the e6bfix app
+       |_ loads E:\Image and E:\e6.dtb into one free block of RAM
+       |_ turns the MMU and the caches off and jumps to Linux
+            |_ Linux starts the VideoCore again with Nokia's firmware
+            |_ Nokia's modem firmware continues in a sandboxed process
+            |_ yamashell starts
 ```
 
-The kernel runs in place where it was loaded; with `e6.lowmem=1` the RAM below it is used too ([details](linux/boot/README.md#ram-below-the-kernel-22102026)). Use `e6bfix.sis`: `e6calb.sis` (the same loader plus a wait for Symbian's PA_SWD phase, up to ~3.5 min) is not needed any more and makes Linux slower, because Symbian drops its clock / performance level while it waits and Linux keeps that. The older `e6boot.sis` (zImage, fixed decompression address) still exists but big kernels die at random boots with it.
+- **No way back without a reboot.** Symbian is gone once Linux starts. Linux doesn't replace anything in the phone's internal memory, so the next boot can be Symbian again.
+- **Display.** The BCM2727 VideoCore does the drawing. `libvcgl` gives Linux apps EGL and GLES 2 on it.
+- **Modem.** Nokia's own modem firmware keeps running, but as a normal Linux process with a syscall filter.
+- **Watchdogs.** Linux has to feed three of them. One lives in the secure firmware and used to reset the phone after 240 seconds.
 
-The phone-side package and boot sequence are documented in [`linux/boot/README.md`](linux/boot/README.md). That guide includes the expected files, recovery/diagnostic notes, and the distinction between normal and probe images. Do not mistake a diagnostic probe image for the regular kernel.
-
-For the interactive USB shell, use the USB-enabled DTB as `E:\e6.dtb`, connect the phone to the host over USB, and start the boot package. On a Linux host, connect to the enumerated gadget serial port, typically:
-
-```sh
-picocom -b 115200 /dev/ttyACM0
-```
-
-The shell runs on the phone's `ttyGS0`. `picocom` provides the host-side terminal. The USB-enabled DTB opts into this shell, while the base DTB uses the non-interactive init path.
-
-## Display
-
-Driver parameters, GLES 2, the bring-up sequence and known issues are in [`docs/videocore-display.md`](docs/videocore-display.md).
-
-GLES 2 userspace (`libvcgl`) is built by `linux/vc-khrn/build.sh` against the alpine sysroot from `linux/initramfs/sysroot.sh`.
+Details: [boot](linux/boot/README.md), [display](docs/videocore-display.md), [modem](linux/isi-runtime/README.md).
 
 ## Repository map
 
 | Path | Contents |
 | --- | --- |
-| [`linux/kernel/`](linux/kernel/) | Kernel configuration, build script, and kernel source submodule |
-| [`linux/boot/`](linux/boot/) | E6 DTS, trampoline, and boot documentation |
-| [`linux/initramfs/`](linux/initramfs/) | Initramfs: BusyBox init, alpine armhf userspace, xkb layout, sysroot script |
-| [`linux/vc-khrn/`](linux/vc-khrn/) | `libvcgl` (EGL + GLES 2 over `/dev/vc-khrn`) and its test programs |
-| [`linux/stage0/`](linux/stage0/) | Symbian-side loader and low-level experiments |
-| [`driver/`](driver/) | Symbian kernel drivers, SIS packaging, and deployment notes |
-| [`tools/`](tools/) | Log parsers and reverse-engineering utilities |
-| [`docs/`](docs/) | Hardware maps, driver notes, investigation reports, and the porting guide |
+| [`megabuild.sh`](megabuild.sh) | Builds everything |
+| [`linux/kernel/`](linux/kernel/) | Kernel config and the kernel submodule |
+| [`linux/boot/`](linux/boot/) | Device trees and the jump from Symbian to Linux |
+| [`linux/stage0/`](linux/stage0/) | The loader that runs in Symbian (e6bfix) |
+| [`linux/initramfs/`](linux/initramfs/) | Init script, Alpine userspace and keyboard layout |
+| [`linux/yamashell/`](https://github.com/fluffleswaffles/yamashell) | The shell, the system apps and libryui |
+| [`linux/vc-khrn/`](linux/vc-khrn/) | `libvcgl`: EGL and GLES 2 on the VideoCore |
+| [`linux/isi-runtime/`](linux/isi-runtime/) | Modem, calls, SMS, mobile data and audio |
+| [`linux/wlan/`](linux/wlan/), [`linux/bluetooth/`](linux/bluetooth/) | Wi-Fi and Bluetooth tools |
+| [`linux/charging/`](linux/charging/) | Charge controller and its calibration |
+| [`driver/`](driver/) | Symbian import libraries and packaging files |
+| [`symbian/`](symbian/) | Symbian source, for reference |
+| [`tools/`](tools/) | Firmware, log and memory card tools |
+| [`docs/`](docs/) | Hardware notes and guides |
 
-## Notes and references
+## Custom firmware
 
-- [Linux bring-up notes](linux/README.md)
-- [Kernel build guide](linux/kernel/README.md)
-- [Boot pipeline and phone-side instructions](linux/boot/README.md)
-- [RapuYama driver reverse engineering](docs/driver-re.md)
-- [Hardware memory map](docs/hw-memory-map.md)
-- [ROM analysis notes](docs/rom-analysis.md)
-- [VideoCore display: overview and driver](docs/videocore-display.md)
-- [VideoCore link: wire-level notes](docs/videocore-link.md)
-- [Porting guide for other RapuYama / VideoCore phones](docs/porting-guide.md)
+[yamaCFW](https://github.com/fluffleswaffles/yamaCFW) is a CFW for the Nokia E6. It is required for the full installation. It adds:
 
-## Current boundaries
+- a boot menu that starts Linux or Symbian
+- a clean handoff, with enough free RAM for Linux
+- over-the-air updates for `Image`, `e6.dtb` and the loader
+- a more lightweight Symbian installation
 
-- This is an early userspace bring-up, not yet a complete everyday phone OS.
-- Pushing pixels is slow: the ViSSI bus does ~7 MB/s, so CPU-drawn frames get ~9-16 fps in RGB565 and the VideoCore ignores partial write rects. Fast UI has to be rendered on the VideoCore (GLES 2). `libvcgl` has one config (RGB565, no depth/stencil), one buffer per window and no VC-to-host bulk transfers yet (no glReadPixels, info logs). Blanking/backlight control are not implemented. The display comes up a few seconds into boot, so use the USB shell or the RAM log for early messages.
-- Storage: the SD card and the internal eMMC work. The card can hold a btrfs rootfs (`tools/sdroot.sh`, `e6.root=`, see [the boot guide](linux/boot/README.md#root-filesystem-on-the-sd-card-22102026)), with zram + a swapfile. The internal eMMC is Symbian's `E:` drive - never write to it.
-- RAM: Linux gets ~175 MB of the 256 MB (`e6.lowmem=1`, the rest is Symbian's kernel, the modem and reserved areas), see [the boot guide](linux/boot/README.md#ram-below-the-kernel-22102026).
-- The PA_SWD bridge is opt-in (`e6.swd=1`) and validated only with the E6 firmware context (e6bfix / e6calb loaders). The normal build does not enable modem/radio/audio support; the experimental ISI runtime has separate requirements and limitations ([current status](linux/isi-runtime/README.md)).
-- Treat register addresses and undocumented peripheral behavior as hypotheses unless the notes explicitly say they were checked on live hardware.
-- A successful boot does not imply that every peripheral or power-management path is implemented.
-- The boot handoff is one-way. A failed run may require the phone's watchdog reset to recover.
+Flash it from the [install page](https://fluffleswaffles.github.io/rapuyama-linux/install.html) with any chromium-based browser. You need your own RM-609 firmware files, version 111.140.0058.
+
+> [!WARNING]
+> Flashing can go wrong and leave the phone unusable. A clean install erases drive C:. Save a backup first, charge the battery to at least half and don't unplug the cable until the phone restarts.
+
+**Without the CFW** you can still try Linux on a hacked phone: copy `Image` and `e6.dtb` to `E:\`, install `e6bfix.sis` and start it. The steps are on the [E6 page](https://fluffleswaffles.github.io/rapuyama-linux/phones/e6.html). Starting this way fails more often, because Symbian may not have enough free RAM in one piece.
+
+---
+
+## Projects under the rapuyama-linux wing
+
+| Repository | What it is |
+| --- | --- |
+| [linux](https://github.com/fluffleswaffles/linux) | The Linux kernel, with a branch for each phone |
+| [yamashell](https://github.com/fluffleswaffles/yamashell) | The Wayland compositor, shell and system apps |
+| [yamaCFW](https://github.com/fluffleswaffles/yamaCFW) | The CFW for E6 |
+| [yamaflash](https://github.com/fluffleswaffles/yamaflash) | The web-based flashing tool, made possible by [privettoli](https://github.com/privettoli) |
+| [YamaHodo](https://github.com/fluffleswaffles/YamaHodo) | An experimental NLoader exploit |
+| [e5-rapuyama-linux-userland](https://github.com/JigokuMaster/e5-rapuyama-linux-userland) | JigokuMaster's userland for the E5 |
+
+## Note to agents
+
+If you are a coding agent, read [AGENTS.md](AGENTS.md) before you change anything. If you use one, make sure it did.
+
+---
+
+## More notes
+
+- **Start here:** [porting guide](docs/porting-guide.md), [boot](linux/boot/README.md), [kernel](linux/kernel/README.md), [loader](linux/stage0/symbian-loader/README.md)
+- **Hardware:** [memory map](docs/hw-memory-map.md), [ROM analysis](docs/rom-analysis.md), [E5 hardware map](docs/devices/e5-00/hw-map.md)
+- **Display:** [VideoCore driver](docs/videocore-display.md), [VideoCore link](docs/videocore-link.md), [Wayland on the VideoCore](docs/wayland-gpu.md)
+- **Modem and power:** [modem runtime](linux/isi-runtime/README.md), [charging](linux/charging/README.md), [battery and idle](docs/phone-idle.md), [Wi-Fi and Bluetooth](docs/wifi-bluetooth.md)
+- **Tools:** [display emulator](tools/vcemu/README.md), [Symbian toolchain](tools/gcce/README.md)
+- **Plans:** [full installation](docs/full-install.md), [future ideas](docs/future-ideas.md)
+
+## Milestones
+
+| Date | Milestone |
+| --- | --- |
+| 13.10.2026 | The kernel boots to userspace, with a shell over USB |
+| 14.10.2026 | First picture on the E6's screen from Linux |
+| 18.10.2026 | Wayland and the keyboard |
+| 19.10.2026 | GLES 2 on the VideoCore and the touchscreen |
+| 22.10.2026 | Memory card works and the 240 second reset is fixed |
+| 25.10.2026 | yamashell joins the project |
+| 26.10.2026 | 60 fps |
+| 01.11.2026 | First call with sound |
+| 12.11.2026 | Charging |
+| 15.11.2026 | First Wi-Fi scan on the E5, by JigokuMaster |
+| 19.11.2026 | Mobile data over 3G |
+| 28.11.2026 | Linux starts from a boot menu in the custom firmware |
+| 29.11.2026 | Sensors and over the air updates |
+| 02.12.2026 | First photos |
+| 25.12.2026 | Hardware video decoding, 720p at 30 fps |
+| 28.12.2026 | Wi-Fi and Bluetooth on the E6 |
+
+## License
+
+[GPL-2.0-only](LICENSE), unless a file says otherwise. Submodules keep their own licenses. Nokia's firmware is not part of this repository. Never commit it.

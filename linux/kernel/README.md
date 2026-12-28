@@ -1,33 +1,36 @@
+# Kernel
 
-# Linux kernel for Nokia E6 (RapuYama / ARM1176JZF-S, ARMv6K)
+Linux 6.12 with RapuYama support. The source is the [`linux`](https://github.com/fluffleswaffles/linux) submodule, branch `e6`. The E5 uses the `e5` branch.
 
-## Toolchain (installed 12.10.2026)
-`arm-linux-gnu-gcc 16.2.1` + `binutils 2.46` (Fedora packages `gcc-arm-linux-gnu`, `binutils-arm-linux-gnu`). Prefix `CROSS_COMPILE=arm-linux-gnu-`, target `arm-linux-gnueabi` (soft-float EABI, correct for ARM1176).
-
-## Config base: bcm2835 (Raspberry Pi 1)
-RPi1 = **the same ARM1176JZF-S core (ARMv6K)**, boots via device tree, has earlycon. Closest mainline relative. `bcm2835_defconfig` is the starting point. `ARCH_MULTI_V6=y`, `AEABI=y` confirmed.
-
-## Sources
-Submodule `linux/` - a fork of `gregkh/linux` (stable), branch `e6` from tag `v6.12`. Cloned shallow (`.gitmodules: shallow = true`):
-```
+```sh
 git submodule update --init --depth 1 linux/kernel/linux
 ```
 
-## Build
-`../../megabuild.sh` builds the kernel with `e6.config` (the image config) and everything else; see the top-level README.
+[`megabuild.sh`](../../megabuild.sh) builds it with `e6.config`. It needs `arm-linux-gnu-gcc` 16.
 
-The driver is `drivers/soc/rapuyama/videocore.c` in the kernel fork (branch `e6`).
+## Where our code is
 
-## Status
+| Path | What it does |
+| --- | --- |
+| `arch/arm/mach-rapuyama/` | The SoC: start, RAM, CPU sleep and the secure watchdog |
+| `drivers/soc/rapuyama/videocore.c` | Display, GLES 2 and the link to the VideoCore |
+| `drivers/soc/rapuyama/vc-camera.c` | Camera and hardware video |
+| `drivers/soc/rapuyama/mdi.c`, `sim_bridge.c` | Modem and SIM |
+| `drivers/net/rapuyama_isi.c` | Phonet link to the modem |
+| `drivers/clk/clk-rapuyama.c` | Clocks |
+| `drivers/clocksource/timer-rapuyama.c` | Timer |
+| `drivers/watchdog/rapuyama_wdt.c` | The SoC and PMIC watchdogs |
+| `drivers/tty/serial/rapuyama_uart.c` | Bluetooth UART |
 
-The E6 kernel has booted on the phone through to BusyBox initramfs userspace, and it also drives the display: VideoCore boot, panel power-up, `/dev/fb0` with fbcon (see [`../../docs/videocore-display.md`](../../docs/videocore-display.md)).
-The first boot recorded the first timer IRQ, the switch to `rapuyama-fc` as clocksource, and execution of `/init`. The USB-enabled board DTB is used for the interactive
-USB gadget serial shell, confirmed on the device with `picocom`.
+Find the rest with `git grep -il rapuyama` in the kernel tree.
 
-This is an early userspace bring-up rather than a complete phone port. Many peripheral drivers and board functions remain incomplete or unvalidated.
-For the separate E6 board DTB build and phone boot procedure, see [`../boot/README.md`](../boot/README.md).
+## Config rules
 
-The former 240-second reset is fixed on E6 hardware with kernel **#196**: `arch/arm/mach-rapuyama/secure_wdt.c` and `secure_wdt_call.S` service **PA_SWD command 0x1f** using the preserved firmware context. Enable the bridge with **`e6.swd=1`** in the boot DTB; it is disabled by default and firmware-specific. Four successful calls were reported through **648.158660 s** with a working USB shell. See [the validated artifacts and boot instructions](../../docs/modem-reset-findings.md#use-the-confirmed-fix).
+- **ARMv6 only.** The CPU is an ARM1176, the same core as in the first Raspberry Pi. A config with ARMv7 support builds code the phone can't run.
+- **Keep `CONFIG_VMSPLIT_3G25`.** Nokia's modem firmware needs its original addresses from `0xc6200000`, and they must be in user space.
+- **Keep `CONFIG_AUTO_ZRELADDR` off.** It guesses the start of RAM wrong on this phone.
+- **Watch the size.** The kernel and its root filesystem have to fit below the device tree. `megabuild.sh` prints how much room is left.
 
-## Why the RPi1 base and not multi_v7
-ARM1176 is ARMv6K, NOT v7. `multi_v7_defconfig` produces code with v7 instructions -> undefined instruction on the E6. So strictly a V6 config (bcm2835).
+## Changing it
+
+Follow the kernel's own style and run `scripts/checkpatch.pl`. Put board differences in the device tree and read the rules in [AGENTS.md](../../AGENTS.md). Some code runs only on `nokia,e6`, because its addresses come from the E6 firmware. The [porting guide](../../docs/porting-guide.md#4-where-things-go) lists it.

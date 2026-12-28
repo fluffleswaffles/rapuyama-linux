@@ -1,10 +1,6 @@
 # VideoCore link: wire-level notes
 
-Lab notebook of the reverse engineering, in chronological order (14.10.2026). Later sections correct earlier ones. For the overview and the current driver, see [`videocore-display.md`](videocore-display.md).
-
-## VideoCore link (vcdriver.dll), resolved against kern.bin, 14.10
-
-Literals resolved from kern.bin, register sequences captured by running the ROM code in a unicorn harness with the Symbian kernel calls stubbed.
+Reference for people who work on the driver. For the overview, see [Display](videocore-display.md). Addresses like `FUN_8032bb18` are in the kernel ROM of the E6 with firmware 111.140.0058.
 
 ## Blocks, clocks, pins
 
@@ -12,7 +8,7 @@ Literals resolved from kern.bin, register sequences captured by running the ROM 
 |---|---|
 | host bus (PIO) | phys `0x20025800` |
 | gfx DMA engine feeding it | phys `0x20024800`, irq `0x92` |
-| bus clock | PRM `0x18` EHwClkViSSI -> gate `0x17` = `0x20033090` bit 5 (`+4` set, `+8` clr). clk-rapuyama has no `is_enabled`, so "disable unused" leaves it on |
+| bus clock | PRM `0x18` EHwClkViSSI -> gate `0x17` = `0x20033190` bit 5 (`+4` set, `+8` clr) |
 | other PRM requests | `0x04` EClockSdram, `0x06` EPerformance (during DMA) |
 | regulators | `0x30` EHwRegVOutVSel = 9, `0x34` EHwRegVAux1Enable = 2, `0x2f` EHwRegVOutEnable = 2, `0x2d` EHwRegVIoSleep = 4 (2 when off) |
 | HAT | gpio 63 (VC -> host attention, level irq) |
@@ -51,10 +47,6 @@ Init (FUN_8032fb08 + FUN_8032a368): `0x10=0xa`, wait `0x14&1`, `0x10=0x11`, `0x6
 - host sends an image on tx ch1 (channel word 3), padded to 16 bytes, then `{magic, 0x02000000 | size, 20-byte trailer, magic}` on tx ch0 (word 2)
 - VC: type 3 value 1 = accepted. Loader first, then VC sends type 1 again, then the main image, then type 3 value 1 = booted. 500 ms per wait.
 - images live in `unsigned_2727b1.dll` inside kern.bin (vcexe image set registered by its entry 0x8022d4b4): loader A `0x8022d5e8`/`0x2038`, loader B `0x8022f638`/`0x2038` (used at power-up), main `0x80231688`/`0xf6aab`, trailer = SHA-1-sized, at the addresses in `vc_extract.py`.
-
-## Next (as of 14.10)
-
-VCHI (vchi.dll) on top: slot size 0x1020, 16-byte message header with a esrvice fourcc, BULX bulk messages, then the dispman client (`DISPUPDH`).
 
 ## VCHI (vchi.dll), from code + emulation
 
@@ -126,9 +118,9 @@ Interface ids from the chipset table 0x8034eaa4: 4 and 6. Panel database FUN_803
 
 Panel DCS used by the Symbian driver: 0x11/0x10 sleep, 0x29 display on, 0x3a colmod (0x70), 0x36 madctl, 0x2a/0x2b window, 0x2c write, 0x53 bctrl (0x24 / 0x2c), 0x51 brightness, 0x55 cabc, 0xda/0xdb/0xdc id read.
 
-## The real Symbian sequence (emulated, 14.10)
+## The real Symbian sequence (emulated)
 
-`tools/vcemu/run_panel.py` runs the Symbian display stack straight from kern.bin (panel driver 0x8034ed18.., display chipset, dispcommanddrv, vcdispman) with the kernel stubbed: module .data loaded from the ROM image headers, static ctors run, RArray code executed natively, DFCs/timers scheduled, VC replies faked ({token, 0}; DCS reads answer the E6 panel 01 8b 79). Captured messages: `symbian-display-sequence-warm.txt`.
+`tools/vcemu/run_panel.py` runs the Symbian display stack straight from kern.bin (panel driver 0x8034ed18.., display chipset, dispcommanddrv, vcdispman) with the kernel stubbed: module .data loaded from the ROM image headers, static ctors run, RArray code executed natively, DFCs/timers scheduled, VC replies faked ({token, 0}; DCS reads answer the E6 panel 01 8b 79).
 
 Install (FUN_8034f2d0 + FUN_8034f1c8, display 0 = panel id 0x018b79 from c80124ec[0]): panel config, DSPC ping (cmd 5).
 

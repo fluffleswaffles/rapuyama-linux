@@ -1,11 +1,6 @@
-# vcemu: run Symbian's display stack from the ROM
+# Display emulator
 
-Unicorn harness that runs Nokia's display drivers straight out of the E6 `kern.bin` and logs every message they would send to the VideoCore. The Linux driver (`drivers/soc/rapuyama/videocore.c`) replays these sequences. See [`../../docs/videocore-display.md`](../../docs/videocore-display.md) and, for other phones, [`../../docs/porting-guide.md`](../../docs/porting-guide.md).
-
-| File | What |
-| --- | --- |
-| `emu.py` | ARM emulator: ROM mapped at `0x80000000`, kernel data at `0xc8000000`, ekern calls stubbed or named from `ekern_exports.txt`, helpers for `memcpy`/`memmove`/`memset`, `__aeabi_*div*`, `operator new[]` |
-| `run_panel.py` | Panel driver + display chipset + dispcommanddrv + vcdispman + vc_bufmanx. It does the following: loads the module `.data`, runs the static constructors, schedules DFCs/timers, fakes VC replies, then runs install, op 1 (init) and op 3 (refresh). |
+Runs Nokia's own display drivers from your ROM on a PC and prints every message they would send to the VideoCore. Use it to find the panel commands of another phone. See [Display](../../docs/videocore-display.md) and the [porting guide](../../docs/porting-guide.md).
 
 ```sh
 pip install unicorn
@@ -13,21 +8,17 @@ KERN_BIN=/path/to/kern.bin PANEL_0A=00 python3 tools/vcemu/run_panel.py > cold.l
 grep -E '^(DSPC|DISP|>>)' cold.log
 ```
 
-- `KERN_BIN`: the kernel ROM (default `ann/kern.bin`). `ekern_exports.txt` must sit next to it (generated from `eabi/ekernu.def`, see `docs/driver-re.md`).
-- `PANEL_0A`: what the panel answers to the DCS `0x0a` read (hex, default `1c`, the real E6 value after a VC boot). Op 1 branches on bit 2:
-  - `00` gives the cold path (`docs/symbian-display-sequence-cold.txt`)
-  - `9c` gives the warm one (`docs/symbian-display-sequence-warm.txt`)
-
-  Use the values your real panel returns.
-
-Output lines:
-
-| Prefix | Meaning |
+| Input | What it is |
 | --- | --- |
-| `DSPC <words>` | Raw dispcommanddrv request (header + payload, little-endian words) |
-| `DISP sync/async cmd ...` | dispman requests |
-| `>> BUFMAN write image ...` | BFMX image writes |
-| `>> request N`, `>> init case N`, `>> chipset power mode N` | State machine trace |
-| `(timer N ticks)` | Symbian timer delays, in milliseconds |
+| `KERN_BIN` | The [kernel ROM](../../docs/rom-analysis.md) of your phone |
+| `ekern_exports.txt` | Names of the kernel's functions, in the same folder as `kern.bin`. Not in this repository and there is no script for it yet |
+| `PANEL_0A` | What the panel answers to register `0x0a`. `00` records the cold start, which Linux needs. `9c` records the warm one |
 
-Every address in `run_panel.py` is specific to the E6 RM-609 111.140.0058 ROM. For another firmware, re-find them as described in the porting guide.
+| Output | Meaning |
+| --- | --- |
+| `DSPC` | Panel setup, power and commands |
+| `DISP` | Picture and layer commands |
+| `>>` | What the driver is doing |
+| `(timer N ticks)` | A wait, in milliseconds |
+
+All addresses in `run_panel.py` are for the E6 with firmware 111.140.0058. Find them again for any other ROM.

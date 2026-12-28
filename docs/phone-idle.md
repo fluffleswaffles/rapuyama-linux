@@ -1,45 +1,60 @@
-# Phone idle
+# Battery and idle
 
-Idle on the E6 = screen off from YamaShell + the CPU sleeping in WFI between interrupts, like Symbian's shallow idle. The kernel, USB shell, input, watchdog feeding and timers keep running, so the phone wakes instantly on a key or touch. This is not suspend to RAM. Panel sleep-in and lower VideoCore power are still todo.
+## Battery use
 
-## Backlights
+Measured on the Nokia E6 (111.140.0058), unplugged, with the modem on.
 
-The display backlight is `/sys/class/backlight/rapuyama-vc/brightness`, with a range of 0..255. The normal firmware value is 63. The VideoCore worker sends panel DCS command `0x51`; zero turns the light off while retaining the displayed image. This does not send the panel's sleep-in command.
+| State | Current |
+| --- | --- |
+| Screen off | 29 mA |
+| Screen on, picture not changing, brightness 63 | 119 mA |
+| Same with `videocore.lit_ms=300` | 104 mA |
 
-The E6 keyboard lights use an LP5523 at address `0x33` on RapuYama HS I2C port 3, shared with the charger. `leds-e6-keyboard.c` exposes `/sys/class/leds/e6:white:kbd_backlight/brightness`. It adopts the firmware configuration and controls PWM channels 0, 1, 2, 4 and 5 together. It leaves the other channels, current limits, clocks, charge-pump configuration and program memory unchanged. It refuses to take over running engines or channels assigned to a master fader. The firmware value observed on these channels was 229; zero PWM readback has been checked on the phone.
+An 8 hour test with the screen off, on a slightly older build, used 17 % of the battery (32.6 mA). About 28 mA are left even with every program frozen, and god knows where they go. Wi-Fi and Bluetooth aren't measured.
 
-## Session policy
+## Screen
 
-| Time without input | Action |
+| After | What happens |
 | --- | --- |
 | 5 seconds without a key | Keyboard light off |
-| 30 seconds | Display brightness reduced to one eighth |
-| 60 seconds | Display light off; compositor repaint and frame callbacks paused |
-| 10 seconds on the lock screen | Display light off, even with a longer or no timeout set; not while a call or an alarm is on screen |
+| 30 seconds | Screen dimmed |
+| 60 seconds | Screen off |
+| 10 seconds on the lock screen | Screen off, except during a call or an alarm |
 
-A key press or a double tap (two touches within 400 ms) wakes the screen; a single touch leaves it dark, so a touch in a pocket does not wake it. The waking input is consumed through its release, so it does not type into an application or activate a control. Later input reaches applications normally. Keyboard input also restores the keyboard light. Power, sleep and screen-lock keycodes toggle the screen state; the E6 lock slider is `KEY_SCREENLOCK` (gpio 79 through `gpio-keys-polled`). The power key belongs to the modem side (ISASW MTC `KBD_PWR_KEY_INFO_IND`) and is not available under Linux yet. This is screen idle, without a security lock or authentication screen.
+A key or a double tap turns the screen on. A single touch doesn't, so nothing happens in a pocket.
 
-Notifications and application commits do not wake the display. Pending frame callbacks resume on wake. The compositor restores display brightness on a normal exit. Starting the compositor with brightness already zero still allows input to wake it.
+Change the times in Settings, or with `dim_seconds`, `sleep_seconds` and `keylight_seconds` in `~/.config/yamashell/settings.conf`. 0 means never.
 
-`YAMASHELL_KEYLIGHT_SECONDS`, `YAMASHELL_DIM_SECONDS` and `YAMASHELL_SLEEP_SECONDS` override the timeouts in seconds; zero disables the corresponding timeout. `YAMASHELL_BACKLIGHT` and `YAMASHELL_KEYLIGHT` override the brightness file paths, including for host tests. Headless tests do not touch backlights unless an explicit display brightness path is supplied.
+## What sleeps
 
-## Verification
+This is not suspend to RAM. Linux keeps running and everything that isn't needed is switched off.
 
-The keyboard LED driver and a compositor sleep/wake cycle have also been exercised live on the E6 without a reboot. These checks establish backlight and compositor behavior; CPU sleep is covered below, panel sleep-in is not done yet.
-
-## CPU idle
-
-`e6.idle=1` (in `e6-vc-565-gpu.dts` and `e6-vc-565-gpu-dma.dts`) replaces `nohlt`. With `nohlt` the CPU spins at full speed even when Linux counts the time as idle, which made the phone hot. A plain Linux WFI hung the phone at ~5 s (16.10.2026). The likely reason: the clock controller set register 0x20033140 has bit 3 clear after Symbian, so WFI lets the hardware stop system clocks. Symbian's shallow idle (power.dll FUN_8014738c -> FUN_80146f74 -> FUN_80146e64) always writes 8 to 0x20033144 first.
-
-The hook in `arch/arm/mach-rapuyama/idle.c` + `idle_wfi.S` follows that sequence: 0x20033144 = 8, a fully blocking scratch-page store, L220 cache sync, branch prediction off while the idle/wake code is prefetched into the icache, WFI, wait for 0x20033130 bit 10 and 0x20033120 bits 15:14 clear, restore the control register. Before its mappings are ready, or if preparation fails (no L220), it keeps polling. `/sys/kernel/debug/rapuyama-idle` shows readiness, entries, skipped attempts and the time spent in WFI.
-
-`e6-vc-565-gpu-dma-nohlt.dts` is the same configuration with the old polling idle, as a fallback.
-
-| Check | Result |
+| Part | When it sleeps |
 | --- | --- |
-| ROM vs own assembly, 18 emulated cases | same |
-| live on a running `nohlt` kernel, same code as a module, 5 s | 96% of the time in WFI |
-| live, 150 s with a VC GLES Wayland client, gfx DMA and CPU load | 61 fps, 92% in WFI, no skipped entries |
-| live soak, phone idle | ~97% in WFI, no warnings |
+| CPU | Whenever nothing runs. With `e6.idle=2` the system clocks stop too |
+| CPU speed | 192 to 680 MHz, chosen by load |
+| VideoCore and panel | 1 second after the screen goes off |
+| Memory card | Power off while the screen is off |
+| USB | Off without a cable |
+| Audio clock | On only while there is sound |
+| Apps in the background | Suspended by yamashell |
 
-The tick is still periodic at 1000 Hz, so the CPU wakes every millisecond. A oneshot timer (`e6.oneshot=1`) would cut that but has not been tested on hardware.
+## Checking
+
+| Where | What it shows |
+| --- | --- |
+| `/sys/devices/system/cpu/cpu0/cpuidle/` | Time in each sleep state. `WFI` and `LONG` keep the clocks on, `STOP` stops them |
+| `/sys/devices/system/cpu/cpu0/cpufreq/` | CPU speed |
+| `/sys/class/power_supply/` | Battery level and current |
+
+- The USB cable changes the result. Measure with it unplugged and write to a file.
+- Don't trust the battery percentage as a second proof. It is calculated from the same current meter.
+- The state `OFF` (CPU power off) is disabled. The call into the secure firmware returns without sleeping.
+
+If CPU sleep causes trouble, boot `e6-mdi.dtb`. It keeps the CPU awake and uses much more battery.
+
+## Rules for developers
+
+- Don't poll. One program that wakes up every few milliseconds costs more than everything else in the table.
+- Stop animations and timers when your app isn't in front. libryui does it for you.
+- After a change to a driver, measure screen off current again and test that calls and SMS still arrive with the screen off.

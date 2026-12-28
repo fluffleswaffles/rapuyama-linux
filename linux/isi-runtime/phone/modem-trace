@@ -14,7 +14,7 @@ case "${1:-status}" in
  off) setting 0;echo 'ISI trace off from the next boot; PAP/CHAP profiles then work';;
  clear) rm -f /tmp/isasw.trace /tmp/isasw.trace.1 /tmp/isasw-*.trace;echo 'trace files deleted (a running modem keeps writing to the deleted file until reboot)';;
  status)
-  if test -f "$settings" && grep -q '^modem_trace=0$' "$settings"; then echo 'setting: off';else echo 'setting: on (default)';fi
+  if test -f "$settings" && grep -q '^modem_trace=1$' "$settings"; then echo 'setting: on';else echo 'setting: off (default)';fi
   pid=$(cat /tmp/isasw.pid 2>/dev/null || true)
   case "$pid" in
    ''|*[!0-9]*) echo 'modem: not running';;

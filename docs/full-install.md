@@ -11,7 +11,7 @@ Today every Linux boot is a live boot. The kernel and its initramfs come from `E
 | Live userspace | Alpine plus rapuyama-linux packages, built into the initramfs |
 | Root filesystem on the SD card | Works since 22.10.2026, but only for developers. `tools/sdroot.sh` partitions a card on a PC: p1 FAT32 2 GiB for Symbian (`E6CARD`), p2 btrfs `e6root`, 1 GiB swapfile. A DTB with `e6.root=/dev/mmcblk0p2` makes `init.sh` `switch_root` onto it, and the initramfs stays the fallback |
 | Users | Everything runs as root |
-| Wi-Fi | No driver |
+| Wi-Fi | Works on the E6, with a Settings page and a shade tile. See [Wi-Fi and Bluetooth](wifi-bluetooth.md) |
 | Package updates | None |
 
 ## 2. The user's path
@@ -55,13 +55,12 @@ Work:
 
 The download in step 3 of section 2 needs Wi-Fi. Mobile data works, but it's slow and costs money for a download this size.
 
-Work:
+Done on the E6: the driver, the firmware inside `Image`, scanning, joining, saved networks, the shade tile and the Settings page.
 
-- **Driver.** Identify the chip and its bus, then the driver and firmware it needs
-- **Firmware.** The firmware won't fit into `Image` (check E5 port). The OTA updater puts it on `E:` or on the card's FAT partition, and Linux loads it from there
-- **Kernel.** Bring the driver up in the E6 kernel config
-- **User side.** A network manager the shell can drive: scanning, joining, saved networks, captive portals
-- **Shade.** The shade's Wi-Fi tile and a Settings page
+Still open:
+
+- Captive portals and WPA3
+- Large downloads sometimes stalled on a phone hotspot, cause unknown. The installer has to resume them
 
 ### 3.3 Wunderland Store
 
@@ -145,8 +144,8 @@ Keep the yamashell's design principles.
 ## 7. Order of work
 
 1. APK packaging of userspace, `megabuild.sh` building the initramfs from those packages, and the repository and its signing key
-2. Wi-Fi driver and firmware delivery, network manager, shade tile
-3. Users and permissions (4.5), tested on a card (`sdroot.sh`)
+2. Wi-Fi (done on the E6)
+3. Users and permissions (4.4), tested on a card (`sdroot.sh`)
 4. Install app and setup wizard, the card handling of 4.1, the boot switch of 4.3
 5. Updater app with snapshots and rollback
 6. Wunder store (3.3), mountain-dew (JigokuMaster)

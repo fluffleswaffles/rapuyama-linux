@@ -49,8 +49,8 @@ fi
 ifconfig phonet0 up
 grep -q '^sim_bridge ' /proc/modules || insmod "$lib/sim_bridge.ko"
 settings=${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/yamashell/settings.conf
-ISI_TRACE=/tmp/isasw.trace
-if test -f "$settings" && grep -q '^modem_trace=0$' "$settings"; then unset ISI_TRACE;else export ISI_TRACE;fi
+unset ISI_TRACE
+if test -f "$settings" && grep -q '^modem_trace=1$' "$settings"; then export ISI_TRACE=/tmp/isasw.trace;fi
 if test -n "$child"; then
 	if test -n "$old";then kill -USR2 "$child";else kill -HUP "$child";fi
 	echo "$child" > /tmp/isasw.pid

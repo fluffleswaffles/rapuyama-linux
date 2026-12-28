@@ -32,17 +32,17 @@
 	shallow = true
 [submodule "tools/src/elf2e32_next"]
 	path = tools/src/elf2e32_next
-	url = git@github.com:fluffleswaffles/elf2e32_next.git
+	url = https://github.com/fluffleswaffles/elf2e32_next.git
 	shallow = true
 [submodule "tools/src/ensymble"]
 	path = tools/src/ensymble
-	url = git@github.com:fluffleswaffles/ensymble.git
+	url = https://github.com/fluffleswaffles/ensymble.git
 	shallow = true
 [submodule "linux/kernel/linux"]
 	path = linux/kernel/linux
-	url = git@github.com:fluffleswaffles/linux.git
+	url = https://github.com/fluffleswaffles/linux.git
 	branch = e6
 	shallow = true
 [submodule "linux/yamashell"]
 	path = linux/yamashell
-	url = git@github.com:fluffleswaffles/yamashell.git
+	url = https://github.com/fluffleswaffles/yamashell.git
