@@ -50,6 +50,12 @@ static void *native_display;	/* a wl_display, or none */
 GLboolean vcglTextureImage(GLuint id0, GLuint id1);
 static uint32_t pending;	/* async update whose flip is not done yet */
 
+static void let_go(void){
+	for(int i=0; i<MAX_SURFACES; i++){if(surfaces[i].used || contexts[i].used){return;}}
+	pending=0;
+	khrn_finish();
+}
+
 static int submit_update(uint32_t update){
 	uint32_t status=0;
 
@@ -197,7 +203,7 @@ EGLAPI EGLContext EGLAPIENTRY eglCreateContext(EGLDisplay dpy, EGLConfig config,
 		if(attribs[0]==EGL_CONTEXT_CLIENT_VERSION && attribs[1]!=2){error=EGL_BAD_MATCH; return EGL_NO_CONTEXT;}
 	}
 	for(i=0; i<MAX_SURFACES && contexts[i].used; i++){}
-	if(i==MAX_SURFACES){error=EGL_BAD_ALLOC; return EGL_NO_CONTEXT;}
+	if(i==MAX_SURFACES || khrn_init()){error=EGL_BAD_ALLOC; return EGL_NO_CONTEXT;}
 	khrn_current(0, 0, 0, 0);
 	if(khrn_call_int(w, 3, &h) || !h){error=EGL_BAD_ALLOC; return EGL_NO_CONTEXT;}
 	contexts[i].used=1;
@@ -220,6 +226,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglDestroyContext(EGLDisplay dpy, EGLContext ctx){
 	khrn_push(w, 2);
 	khrn_flush();
 	c->used=0;
+	let_go();
 	return EGL_TRUE;
 }
 
@@ -233,7 +240,7 @@ EGLAPI EGLSurface EGLAPIENTRY eglCreateWindowSurface(EGLDisplay dpy, EGLConfig c
 	(void)config;
 	(void)attribs;
 	for(i=0; i<MAX_SURFACES && surfaces[i].used; i++){}
-	if(i==MAX_SURFACES){error=EGL_BAD_ALLOC; return EGL_NO_SURFACE;}
+	if(i==MAX_SURFACES || khrn_init()){error=EGL_BAD_ALLOC; return EGL_NO_SURFACE;}
 	s=&surfaces[i];
 	memset(s, 0, sizeof(*s));
 	s->idx=i;
@@ -316,6 +323,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglDestroySurface(EGLDisplay dpy, EGLSurface surfa
 		vcwl_destroy(s->wl);
 		s->wl=NULL;
 		s->used=0;
+		let_go();
 		return EGL_TRUE;
 	}
 	khrn_flush();
@@ -328,6 +336,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglDestroySurface(EGLDisplay dpy, EGLSurface surfa
 	khrn_push(d, 2);
 	khrn_flush();
 	s->used=0;
+	let_go();
 	return EGL_TRUE;
 }
 

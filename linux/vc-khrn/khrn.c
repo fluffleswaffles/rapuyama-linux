@@ -20,9 +20,8 @@
 
 static uint32_t display, cur[6];
 int khrn_flush(void);
-#ifndef KHRN_MOCK
 static int fd=-1;
-#endif
+static volatile int lost;	/* the VC was started again, everything made there is gone */
 
 static pthread_mutex_t gate_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gate_cond=PTHREAD_COND_INITIALIZER;
@@ -242,11 +241,20 @@ static int mock_disp(const uint32_t *w, uint32_t n){
 }
 #endif
 
+static void queue_drop(void);
+
+__attribute__((visibility("default"))) int vcglLost(void){return lost;}
+
 int khrn_init(void){
 #ifdef KHRN_MOCK
+	if(fd<0){queue_drop();}
 	display=0x10000000;
+	fd=0;
 	return 0;
 #else
+	if(fd>=0){return 0;}
+	queue_drop();
+	lost=0;
 	fd=open("/dev/vc-khrn", O_RDWR | O_CLOEXEC);
 	if(fd<0){return -errno;}
 	for(int i=0; i<100; i++){
@@ -260,13 +268,28 @@ int khrn_init(void){
 #endif
 }
 
-uint32_t khrn_display(void){return display;}
+void khrn_finish(void){
+	khrn_flush();
+	memset(cur, 0, sizeof(cur));
+#ifndef KHRN_MOCK
+	if(fd>=0){close(fd);}
+#endif
+	fd=-1;
+}
+
+uint32_t khrn_display(void){
+#ifndef KHRN_MOCK
+	ioctl(fd, VC_KHRN_IOC_DISPLAY, &display);
+#endif
+	return display;
+}
 
 static int msg(uint32_t fourcc, const uint32_t *w, uint32_t n, const void *bulk,
 	       const uint32_t *sizes, uint32_t nbulk, void *reply, uint32_t max){
 #ifdef KHRN_MOCK
 	(void)bulk;
 	(void)sizes;
+	if(fd<0){die("message to the closed device", w[n>9 && fourcc==VC_FCC_KHRN ? 9 : 0]);}
 	if(fourcc==VC_FCC_DISP){
 		int r=mock_disp(w, n);
 
@@ -292,6 +315,8 @@ static int msg(uint32_t fourcc, const uint32_t *w, uint32_t n, const void *bulk,
 	m.reply=(uintptr_t)reply;
 	if(ioctl(fd, VC_KHRN_IOC_MSG, &m)){
 		int e=errno;
+
+		if(e==ESTALE){lost=1;}
 		static int told;
 
 		if(told++<8){fprintf(stderr, "vc-khrn: %4.4s message %#x (%u words): %s\n",
@@ -308,6 +333,11 @@ static uint32_t q[MAX_WORDS], qn;
 static uint32_t gq[MAX_WORDS], gqn;
 
 static int send_q(void);
+
+static void queue_drop(void){
+	khrn_gate();
+	qn=0;
+}
 
 static void gate_drain(void){
 	if(!gqn){return;}

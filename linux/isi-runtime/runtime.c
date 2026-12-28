@@ -1003,7 +1003,8 @@ static int live(int backend,int probe_dev,int probe_res){
 		if(tx_pending){timeout=1;}
 		else if(timeout>20 && monotonic_ms()<active_until){timeout=20;}
 		if(poll(wait,isi_sim_embedded() ? 3 : backend>=0 ? 2 : 1,(int)timeout)<0 && errno!=EINTR){return 1;}
-		if(wait[0].revents || wait[1].revents || tx_pending){active_until=monotonic_ms()+2000;}
+		if(wait[0].revents || tx_pending){active_until=monotonic_ms()+2000;}
+		else if(wait[1].revents && active_until<monotonic_ms()+200){active_until=monotonic_ms()+200;}
 		alarm(2);
 		isi_kasumi_watch_rearm();
 		if(isi_sim_embedded() || os_timer_live || sbif_attached){firmware_services();}
@@ -1020,7 +1021,6 @@ static int live(int backend,int probe_dev,int probe_res){
 				memcpy(p,frame,n);send_packet(p);
 				if(isi_sim_embedded() || os_timer_live || sbif_attached){firmware_services();}
 				if(mdi_pump()){return 1;}
-				active_until=monotonic_ms()+2000;
 			}
 		}
 		if(drain(backend)){return 1;}
@@ -1035,7 +1035,12 @@ static int live(int backend,int probe_dev,int probe_res){
 }
 
 int main(int argc,char **argv){
-	if(isi_window_reserve()){perror("firmware address window");return 1;}
+	if(isi_window_reserve()){
+		const char *tries=getenv("ISI_WINDOW_TRIES");char next[2]={tries ? tries[0]+1 : '1',0};
+		if(next[0]<='9' && !setenv("ISI_WINDOW_TRIES",next,1)){execv("/proc/self/exe",argv);}
+		perror("firmware address window");return 1;
+	}
+	unsetenv("ISI_WINDOW_TRIES");
 	if(argc==3 && !strcmp(argv[1],"--trace-rotate-selftest")){
 		char path[256];snprintf(path,sizeof(path),"%s/t",argv[2]);
 		if(isi_trace_open(path)){perror("ISI trace");return 1;}

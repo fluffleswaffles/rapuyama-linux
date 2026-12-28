@@ -39,6 +39,7 @@
 #define VC_IMG_TF_RGB565 25
 
 int khrn_init(void);
+void khrn_finish(void);
 uint32_t khrn_display(void);
 /* the make current prefix every KHRN message starts with */
 void khrn_current(uint32_t type, uint32_t ctx, uint32_t draw, uint32_t read);

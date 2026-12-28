@@ -41,7 +41,7 @@ linux/yamashell/build.sh "$U/yamashell"
 linux/charging/build.sh "$U/charging"
 CC=(clang --target=armv6-alpine-linux-musleabihf -march=armv6kz -mfloat-abi=hard -mfpu=vfp
 	--sysroot="$TOP/work/sysroot-alpine" --ld-path=/usr/bin/arm-linux-gnu-ld -static-libgcc -O2 -Wall -Wextra -Werror)
-"${CC[@]}" linux/isi-runtime/audio.c linux/yamashell/level.c linux/yamashell/config.c -o "$U/modem/modem-pcm" -lasound -lm
+"${CC[@]}" linux/isi-runtime/audio.c linux/yamashell/level.c linux/yamashell/config.c linux/yamashell/config-dir.c -o "$U/modem/modem-pcm" -lasound -lm
 "${CC[@]}" linux/isi-runtime/play.c -o "$U/modem/modem-play" -lasound -lvorbisfile -lvorbis -logg -lm
 arm-linux-gnu-gcc -march=armv6k -marm -static -nostdlib -o "$U/init" linux/initramfs/init.S
 find "$U" -type f | while read -r f; do
@@ -96,6 +96,7 @@ link(){ dir "$(dirname "$1")"; echo "slink $1 $2 777 0 0"; }
 	link /usr/lib/libGLESv2.so.2 libvcgl.so
 	file /usr/bin/rapuyama-charge "$U/charging/rapuyama-charge"
 	file /usr/bin/rapuyama-charge-calibrate linux/charging/calibrate.sh
+	file /usr/lib/libryui.so.1 "$U/yamashell/lib/libryui.so.1"
 	for f in "$U"/yamashell/yamashell*; do file "/usr/bin/$(basename "$f")" "$f"; done
 	file /usr/bin/yamashell-session linux/yamashell/session.sh
 	(cd linux/yamashell/assets && find . -type f ! -name README.md ! -name .gitkeep | sort) | while read -r f; do

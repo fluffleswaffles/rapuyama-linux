@@ -21,6 +21,7 @@
 #include <sys/file.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
+#include <sys/syscall.h>
 #include <dirent.h>
 #include <linux/input.h>
 #include <alsa/asoundlib.h>
@@ -456,6 +457,63 @@ struct source
 	int eof;
 	uint64_t frames, end;
 };
+
+static void codec_clock(int on)
+{
+	static int loaded = -1;
+	const char *path = "/usr/libexec/rapuyama-modem/audio_clock.ko";
+
+	if (loaded == on)
+		return;
+	if (on)
+	{
+		int fd = open(path, O_RDONLY | O_CLOEXEC);
+		long r = fd < 0 ? -1 : syscall(SYS_finit_module, fd, "", 0);
+		if (r && errno != EEXIST)
+		{
+			fprintf(stderr, "audio: codec clock: %s\n", strerror(errno));
+			if (fd >= 0)
+				close(fd);
+			return;
+		}
+		close(fd);
+	}
+	else
+	{
+		if (access("/run/rapuyama-modem/audio-clock", F_OK))
+			return;
+		if (syscall(SYS_delete_module, "audio_clock", O_NONBLOCK) && errno != ENOENT)
+		{
+			fprintf(stderr, "audio: codec clock off: %s\n", strerror(errno));
+			return;
+		}
+	}
+	loaded = on;
+}
+
+/* the codec and the ring stand still when idle stops the system clocks */
+static void clocks_hold(int on)
+{
+	static int fd = -1;
+	int32_t latency = 10;
+
+	codec_clock(on);
+	if (!on && fd >= 0)
+	{
+		close(fd);
+		fd = -1;
+	}
+	if (on && fd < 0)
+	{
+		fd = open("/dev/cpu_dma_latency", O_WRONLY | O_CLOEXEC);
+		if (fd >= 0 && write(fd, &latency, sizeof(latency)) != sizeof(latency))
+		{
+			close(fd);
+			fd = -1;
+		}
+	}
+}
+
 static int playback_active(struct source *in)
 {
 	int r = snd_ctl_elem_read(in->ctl, in->active);
@@ -668,7 +726,9 @@ static int wait_idle(struct session *s, struct source *in)
 		int active = playback_active(in);
 		if (active < 0)
 			return -1;
-		if (active && !speech_active() && !call_setup())
+		int call = speech_active() || call_setup();
+		clocks_hold(active || call);
+		if (active && !call)
 			return 1;
 		call_route(s);
 		int nctl = snd_ctl_poll_descriptors_count(in->ctl);
