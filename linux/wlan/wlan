@@ -1,0 +1,124 @@
+#!/bin/sh
+set -eu
+umask 077
+if=wlan0
+lib=/usr/libexec/rapuyama-wlan
+run=/run/wlan
+conf=${XDG_CONFIG_HOME:-$HOME/.config}/wlan/networks.conf
+usage(){ echo 'usage: wlan on|off|status|scan|list|join NUMBER|NAME|forget NUMBER|NAME' >&2;exit 2; }
+die(){ code=$1;shift;echo "wlan: $*" >&2;exit "$code"; }
+cli(){ "$lib/wpa_cli" -p "$run/ctrl" -i "$if" "$@"; }
+state(){ echo "$*" > "$run/state.new";mv "$run/state.new" "$run/state"; }
+running(){ test -S "$run/ctrl/$if" && cli ping 2>/dev/null | grep -q PONG; }
+need(){ running || die 1 'switch it on first: wlan on'; }
+stop(){
+	for p in event wpa udhcpc; do
+		test ! -s "$run/$p.pid" || kill "$(cat "$run/$p.pid")" 2>/dev/null || true
+		rm -f "$run/$p.pid"
+	done
+	test ! -e "/sys/class/net/$if" || { interface=$if "$lib/wlan-event" deconfig;ip link set "$if" down; }
+	modem-clock wlan off || true
+	rm -f "$run/scan" "$run/saved"
+	state off
+}
+fail(){ stop;state failed;die 1 "$*"; }
+start(){
+	state starting
+	n=0
+	while test "$n" -lt 60 && ! grep -q '^ready$' /run/rapuyama-modem/status 2>/dev/null; do n=$((n+1));sleep 2; done
+	modem-clock wlan on || fail 'the modem did not switch the clock on'
+	for m in crc7 wlcore wlcore_spi wl12xx; do
+		test -d "/sys/module/$m" || insmod "/usr/lib/modules/$m.ko" || fail "could not load $m"
+	done
+	n=0
+	while ! test -e "/sys/class/net/$if"; do
+		n=$((n+1));test "$n" -lt 50 || fail "no $if"
+		sleep 0.1
+	done
+	mac=$(sed -n 's/.*e6\.wlanmac=\([0-9a-f]\{12\}\).*/\1/p' /proc/cmdline)
+	case "$mac" in ''|000000000000) ;; *) ip link set "$if" address "$(echo "$mac" | sed 's/../&:/g;s/:$//')" || true;; esac
+	test -s "$conf" || { mkdir -p "${conf%/*}";printf 'ctrl_interface=%s/ctrl\nupdate_config=1\n' "$run" > "$conf"; }
+	"$lib/wpa_supplicant" -B -P "$run/wpa.pid" -i "$if" -c "$conf" > "$run/wpa.log" 2>&1 9>&- || fail "wpa_supplicant: $(tail -n 1 "$run/wpa.log")"
+	state on
+	cli -B -P "$run/event.pid" -a "$lib/wlan-event" > /dev/null 9>&-
+	saved
+}
+saved(){ cli list_networks | awk -F '\t' 'NR>1' > "$run/saved"; }
+scan(){
+	cli scan > /dev/null;sleep 4
+	cli scan_results | awk -F '\t' 'NR>1 && $5!=""' | sort -t "$(printf '\t')" -k3,3nr | awk -F '\t' '!seen[$5]++' > "$run/scan.new"
+	mv "$run/scan.new" "$run/scan";saved
+}
+bytes(){ printf "$(printf %s "$1" | sed 's/%/%%/g;s/\\"/"/g;s/\\e/\\033/g')"; }
+wait_for(){
+	n=0
+	while test "$n" -lt 40; do
+		if ip -4 -o addr show "$if" | grep -q inet && cli status | grep -q "^id=$1$"; then return 0; fi
+		! cli list_networks | awk -F '\t' -v i="$1" '$1==i' | grep -q TEMP-DISABLED || return 3
+		n=$((n+1));sleep 1
+	done
+	return 4
+}
+connect(){
+	code=0;wait_for "$1" || code=$?
+	test "$code" = 0 || test -z "$2" || cli remove_network "$1" > /dev/null
+	cli enable_network all > /dev/null;cli save_config > /dev/null;saved
+	case "$code" in 3) die 3 'could not join, is the password right?';; 4) die 4 'no connection after 40 s';; esac
+	status
+}
+join(){
+	id=$(cli list_networks | N=$1 awk -F '\t' 'NR>1 && $2==ENVIRON["N"] {print $1;exit}')
+	if test -n "$id"; then cli select_network "$id" > /dev/null;connect "$id" '';return; fi
+	flags=$(N=$1 awk -F '\t' '$5==ENVIRON["N"] {print $4;exit}' "$run/scan" 2>/dev/null || true)
+	case "$flags" in
+		*PSK*|'') key=psk;;
+		*SAE*|*EAP*|*WEP*) die 5 'WPA3, company logins and WEP are not supported';;
+		*) key=none;;
+	esac
+	name=$(bytes "$1")
+	if test "$key" = psk; then
+		if test -t 0; then
+			printf 'password: ' >&2;trap 'stty echo' EXIT;trap 'exit 130' INT;stty -echo
+			IFS= read -r password || true;stty echo;trap - EXIT INT;echo >&2
+		else IFS= read -r password || true; fi
+		out=$("$lib/wpa_passphrase" "$name" "$password" 2>&1) || die 3 'the password must have 8 to 63 characters'
+		key=$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*psk=//p')
+	fi
+	id=$(cli add_network | tail -n 1)
+	case "$id" in ''|*[!0-9]*) die 1 'could not add the network';; esac
+	{
+		echo "set_network $id ssid $(printf %s "$name" | xxd -p | tr -d '\n')"
+		echo "set_network $id scan_ssid 1"
+		if test "$key" = none; then echo "set_network $id key_mgmt NONE";else echo "set_network $id psk $key"; fi
+		echo "select_network $id"
+	} | cli > "$run/join.log"
+	! grep -q FAIL "$run/join.log" || { cli remove_network "$id" > /dev/null;die 1 'the network settings were refused'; }
+	connect "$id" new
+}
+status(){
+	running || { echo off;return 0; }
+	cli status | sed -n 's/^wpa_state=/state: /p;s/^ssid=/network: /p;s/^ip_address=/address: /p'
+	cli signal_poll | sed -n 's/^RSSI=\(.*\)/signal: \1 dBm/p'
+}
+mkdir -p "$run"
+chmod 755 "$run"
+test "${1:-}" != status || { status;exit; }
+exec 9> "$run/lock"
+flock 9
+case "${1:-}" in
+	on) running || { stop 2>/dev/null;start; };;
+	off) stop;;
+	scan) need;scan
+		awk -F '\t' '{printf "%2d  %s dBm  %s%s\n",NR,$3,$5,$4~/PSK|SAE|EAP|WEP/ ? "" : "  (open)"}' "$run/scan";;
+	list) need;saved;awk -F '\t' '{printf "%2d  %s%s\n",$1,$2,$4~/CURRENT/ ? "  (connected)" : ""}' "$run/saved";;
+	join) test -n "${2:-}" || usage;need
+		case "$2" in
+			*[!0-9]*) join "$2";;
+			*) name=$(sed -n "$2p" "$run/scan" 2>/dev/null | cut -f5);join "${name:-$2}";;
+		esac;;
+	forget) test -n "${2:-}" || usage;need;saved
+		id=$(N=$2 awk -F '\t' '$1==ENVIRON["N"] || $2==ENVIRON["N"] {print $1;exit}' "$run/saved")
+		test -n "$id" || die 1 "no saved network $2"
+		cli remove_network "$id" > /dev/null;cli save_config > /dev/null;saved;;
+	*) usage;;
+esac

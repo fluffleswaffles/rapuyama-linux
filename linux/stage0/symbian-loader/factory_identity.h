@@ -49,4 +49,34 @@ static TInt ReadFactoryIdentity(TDes8& aResult){
 	}
 	isc.Close();timer.Close();return aResult.Length()==15 ? KErrNone : r;
 }
+static TInt ReadWlanAddress(TUint8* aMac){
+	RIscApi isc;RTimer timer;
+	TInt r=timer.CreateLocal();if(r!=KErrNone){return r;}
+	TRequestStatus status;
+	isc.Open(0x18,status);r=IdentityWait(status,timer);
+	if(r==KErrTimedOut){isc.OpenCancel();User::WaitForRequest(status);}
+	if(r!=KErrNone){isc.Close();timer.Close();return r;}
+	TBuf8<12> request;request.FillZ(12);
+	request[3]=0x1b;request[4]=6;request[8]=0x73;request[9]=0x23;
+	r=isc.Send(request);
+	if(r==KErrNone){
+		TRequestStatus deadline;timer.After(deadline,3000000);
+		r=KErrCorrupt;
+		for(TInt packet=0;packet<16;++packet){
+			TBuf8<256> reply;TUint16 needed=0;
+			isc.Receive(status,reply,needed);User::WaitForRequest(status,deadline);
+			if(status==KRequestPending){isc.ReceiveCancel();User::WaitForRequest(status);r=KErrTimedOut;break;}
+			if(status!=KErrNone){r=status.Int();break;}
+			if(reply.Length()<10 || reply[3]!=0x1b || reply[8]!=request[8]){if(deadline!=KRequestPending){break;}continue;}
+			if(reply.Length()<17 || reply[9]!=0x24 || reply[10]!=0){break;}
+			TUint8 any=0;
+			for(TInt i=0;i<6;++i){aMac[i]=reply[16-i];any|=aMac[i];}
+			r=(any && !(aMac[0]&1)) ? KErrNone : KErrCorrupt;
+			break;
+		}
+		timer.Cancel();User::WaitForRequest(deadline);
+	}
+	if(r!=KErrNone){Mem::FillZ(aMac,6);}
+	isc.Close();timer.Close();return r;
+}
 #endif

@@ -1,0 +1,69 @@
+#!/bin/sh
+set -eu
+run=/run/bt
+extra='hidp uhid uinput bnep rfcomm algif_skcipher algif_hash af_alg'
+modules='af_alg algif_hash algif_skcipher rfcomm bnep uinput uhid hidp btbcm hci_uart hci_nokia rapuyama_uart'
+usage(){ echo 'usage: bt on|off|status' >&2;exit 2; }
+state(){ echo "$*" > "$run/state.new";mv "$run/state.new" "$run/state"; }
+alive(){ test -s "$1" && kill -0 "$(cat "$1")" 2>/dev/null; }
+stop(){
+	! alive "$run/bt-audio.pid" || kill "$(cat "$run/bt-audio.pid")"
+	rm -f "$run/bt-audio.pid"
+	if alive "$run/bluetoothd.pid"; then
+		kill "$(cat "$run/bluetoothd.pid")";n=0
+		while alive "$run/bluetoothd.pid" && test "$n" -lt 30; do n=$((n+1));sleep 0.1; done
+	fi
+	rm -f "$run/bluetoothd.pid"
+	for m in rapuyama_uart hci_nokia hci_uart btbcm; do test ! -d "/sys/module/$m" || rmmod "$m"; done
+	modem-clock bt off || true
+	for m in $extra; do test ! -d "/sys/module/$m" || rmmod "$m" 2>/dev/null || true; done
+	state off
+}
+fail(){ stop;state failed;echo "bt: $*" >&2;exit 1; }
+bus(){
+	test ! -S /run/dbus/system_bus_socket || ! alive /run/dbus/dbus.pid || return 0
+	mkdir -p /run/dbus
+	rm -f /run/dbus/dbus.pid /run/dbus/system_bus_socket
+	test -s /etc/machine-id || dbus-uuidgen --ensure=/etc/machine-id
+	dbus-daemon --config-file=/etc/bluetooth/bus.conf 9>&- || fail 'no system bus'
+}
+bluez(){
+	bus
+	name=$(tr -d '\0' < /proc/device-tree/model | sed 's/ (.*//;s/-00$//')
+	# no ble
+	printf '[General]\nName=%s\nClass=0x5a020c\nControllerMode=bredr\n[Policy]\nAutoEnable=true\n' "$name" > "$run/main.conf"
+	/usr/lib/bluetooth/bluetoothd -n -f "$run/main.conf" > "$run/bluetoothd.log" 2>&1 9>&- &
+	echo $! > "$run/bluetoothd.pid"
+	n=0
+	while ! hci=$(timeout 2 dbus-send --system --print-reply --dest=org.bluez /org/bluez/hci0 org.freedesktop.DBus.Introspectable.Introspect 2>/dev/null) || test "${hci#*Adapter1}" = "$hci"; do
+		n=$((n+1));test "$n" -lt 50 && alive "$run/bluetoothd.pid" || fail "bluetoothd: $(tail -n 1 "$run/bluetoothd.log")"
+		sleep 0.1
+	done
+}
+start(){
+	state starting
+	n=0
+	while test "$n" -lt 60 && ! grep -q '^ready$' /run/rapuyama-modem/status 2>/dev/null; do n=$((n+1));sleep 2; done
+	modem-clock bt on || fail 'the modem did not switch the clock on'
+	for m in $modules; do
+		test -d "/sys/module/$m" || insmod "/usr/lib/modules/$m.ko" || fail "could not load $m"
+	done
+	n=0
+	while ! test -e /sys/class/bluetooth/hci0; do
+		n=$((n+1));test "$n" -lt 50 || fail 'no hci0'
+		sleep 0.1
+	done
+	bluez
+	/usr/libexec/bt-audio > "$run/bt-audio.log" 2>&1 9>&- &
+	echo $! > "$run/bt-audio.pid"
+	state on
+}
+mkdir -p "$run"
+test "${1:-}" != status || { cat "$run/state" 2>/dev/null || echo off;exit; }
+exec 9> "$run/lock"
+flock 9
+case "${1:-}" in
+	on) test -e /sys/class/bluetooth/hci0 && alive "$run/bluetoothd.pid" || { stop 2>/dev/null;start; };;
+	off) stop;;
+	*) usage;;
+esac

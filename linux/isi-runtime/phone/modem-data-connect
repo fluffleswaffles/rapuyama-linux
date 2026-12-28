@@ -11,6 +11,7 @@ ip=${IP:-ip}
 pause=${SLEEP:-sleep}
 apns=${APNS:-/usr/share/rapuyama-modem/apns.tsv}
 resolv=${RESOLV:-/etc/resolv.conf}
+wlan_resolv=${WLAN_RESOLV:-/run/wlan/resolv.conf}
 sysfs=${SYSFS:-/sys/class/net}
 # 20 s: after a wake from CELL_PCH the data bearer can stay dead while the radio works; a slow RACH wake takes ~8 s
 stall=${MODEM_DATA_STALL:-20}
@@ -174,8 +175,10 @@ mv "$state/resolv.conf.new" "$state/resolv.conf"
 # both removed again by cleanup
 "$ip" "$family" route add default dev "$iface" metric 100
 default_added=1
-if test -e "$resolv"; then cp -p "$resolv" "$state/resolv.conf.saved"; fi
-cp "$state/resolv.conf" "$resolv.new" && mv "$resolv.new" "$resolv"
+if test ! -e "$wlan_resolv"; then
+	if test -e "$resolv"; then cp -p "$resolv" "$state/resolv.conf.saved"; fi
+	cp "$state/resolv.conf" "$resolv.new" && mv "$resolv.new" "$resolv"
+fi
 resolver_installed=1
 healthy
 kill -0 "$client"

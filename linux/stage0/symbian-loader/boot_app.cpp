@@ -32,9 +32,9 @@ _LIT(KDtb, "E:\\e6.dtb");
 
 const TUint32 KZOff=0x00008000; // TEXT_OFFSET
 #ifdef RB_IMAGE_BOOT
-// the Image runs in place up to ~chunk+0x1690000 (_end), the dtb right after
+// the Image runs in place, the dtb gets the last 64 kb of the chunk
 // the kernel keeps it reserved. 32 mb so the chunk can sit high enough
-const TUint32 KDtbOff=0x01f00000;
+const TUint32 KDtbOff=0x01ff0000;
 const TUint32 KChunkSz=0x02000000;
 #else
 const TUint32 KDtbOff=0x02000000; // 32 mb into the chunk
@@ -95,6 +95,38 @@ static void Fail(const TDesC& aWhat, TInt aErr){
 	e.Format(_L("error %d"), aErr);
 	Ask(aWhat, e, _L("OK"), KNullDesC, 0);
 }
+
+#if defined(RB_IMAGE_BOOT) && !defined(RB_ANY_FIRMWARE)
+const TUint32 KRomTimeLo=0x8e968e00;
+const TUint32 KRomTimeHi=0x00e1a3e4;
+const TUint32 KRomSize=0x01d00000;
+_LIT(KSwTxt, "Z:\\resource\\versions\\sw.txt");
+
+static TBool FirmwareOk(){
+	const TUint32* h=(const TUint32*)(UserSvr::RomHeaderAddress()+0x80);
+	Lf(_L8("rom: time %08x%08x size %08x\n"), h[1], h[0], h[4]);
+	return h[0]==KRomTimeLo && h[1]==KRomTimeHi && h[4]==KRomSize;
+}
+
+static void FirmwareName(TDes& aName){
+	aName.Copy(_L("unknown"));
+	RFile f;
+	if(f.Open(gFs, KSwTxt, EFileRead|EFileShareReadersOnly)!=KErrNone){return;}
+	TBuf8<64> raw;
+	TInt r=f.Read(raw);
+	f.Close();
+	TInt at=0, step=1;
+	if(raw.Length()>=2 && raw[0]==0xff && raw[1]==0xfe){at=2; step=2;}
+	if(r!=KErrNone || raw.Length()<=at){return;}
+	aName.Zero();
+	for(; at<raw.Length() && aName.Length()<aName.MaxLength(); at+=step){
+		TUint8 c=raw[at];
+		if(c!='.' && (c<'0' || c>'9')){break;}
+		aName.Append(c);
+	}
+	if(aName.Length()==0){aName.Copy(_L("unknown"));}
+}
+#endif
 
 #ifdef RB_IMAGE_BOOT
 static TInt CheckBootFile(const TDesC& aName, TInt aMax){
@@ -344,6 +376,21 @@ GLDEF_C TInt E32Main(){
 	gHold=(arg.Find(_L("hold"))>=0);
 	L(gHeadless ? _L8("boot: started, headless\n") : _L8("boot: started\n"));
 
+#if defined(RB_IMAGE_BOOT) && !defined(RB_ANY_FIRMWARE)
+	if(!FirmwareOk()){
+		TBuf<16> fw;
+		FirmwareName(fw);
+		TBuf8<16> fw8;
+		fw8.Copy(fw);
+		Lf(_L8("firmware %S refused, needs 111.140.0058\n"), &fw8);
+		TBuf<48> have;
+		have.Format(_L("this phone has %S"), &fw);
+		Ask(_L("needs firmware 111.140.0058"), have, _L("OK"), KNullDesC, 0);
+		gLog.Close(); gFs.Close();
+		return KErrNotSupported;
+	}
+#endif
+
 #ifdef RB_IMAGE_BOOT
 	TInt check=CheckBootFile(KZImage, KDtbOff-KZOff);
 	if(check==KErrNone){check=CheckBootFile(KDtb, KChunkSz-KDtbOff);}
@@ -373,6 +420,9 @@ GLDEF_C TInt E32Main(){
 		Fail(_L("factory identity unavailable"),r);dev.Close();gLog.Close();gFs.Close();return r;
 	}
 	L(_L8("factory identity ready; value private\n"));
+	TUint8 wlan[6];
+	Mem::FillZ(wlan, 6);
+	Lf(_L8("wlan address=%d\n"), ReadWlanAddress(wlan));
 	#endif
 
 	TUint8* buf=(TUint8*)User::Alloc(KBuf);
@@ -410,6 +460,14 @@ GLDEF_C TInt E32Main(){
 	Lf(_L8("dtb stream=%d\n"), dsz);
 	User::Free(buf);
 	TInt timeAt=ArgOffset(KDtb, _L8("e6.time=")),tzAt=ArgOffset(KDtb, _L8("e6.tz="));
+#ifdef RB_IMAGE_BOOT
+	TInt wlanAt=ArgOffset(KDtb, _L8("e6.wlanmac="));
+	if(wlanAt>=0){
+		TBuf8<12> mac;
+		mac.Format(_L8("%02x%02x%02x%02x%02x%02x"), wlan[0], wlan[1], wlan[2], wlan[3], wlan[4], wlan[5]);
+		dev.LoadChunk(KDtbOff+wlanAt, mac.Ptr(), 12);
+	}
+#endif
 
 	if(zsz<=0 || dsz<=0){
 		L(_L8("missing zImage/dtb on E: -- aborting\n"));

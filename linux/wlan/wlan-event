@@ -1,0 +1,25 @@
+#!/bin/sh
+set -u
+run=/run/wlan
+mobile=/run/rapuyama-data/resolv.conf
+resolv=/etc/resolv.conf
+state(){ echo "$*" > "$run/state.new";chmod 644 "$run/state.new";mv "$run/state.new" "$run/state"; }
+stop_dhcp(){ test ! -s "$run/udhcpc.pid" || kill "$(cat "$run/udhcpc.pid")" 2>/dev/null;rm -f "$run/udhcpc.pid"; }
+case "${2:-$1}" in
+	CONNECTED) stop_dhcp;state connecting;udhcpc -i "$1" -b -S -t 5 -T 3 -A 10 -p "$run/udhcpc.pid" -s "$0" > /dev/null 2>&1;;
+	DISCONNECTED) stop_dhcp;state on;interface=$1 "$0" deconfig;;
+	deconfig)
+		ip -4 addr flush dev "$interface"
+		rm -f "$run/resolv.conf"
+		if test -e "$mobile"; then cp "$mobile" "$resolv"
+		elif grep -q '^# wlan DNS' "$resolv" 2>/dev/null; then rm -f "$resolv"; fi;;
+	bound|renew)
+		ip link set "$interface" up
+		ip -4 addr replace "$ip/${mask:-24}" broadcast "${broadcast:-+}" dev "$interface"
+		ip -4 route del default dev "$interface" 2>/dev/null
+		for r in ${router:-}; do ip -4 route add default via "$r" dev "$interface" metric 50;break; done
+		{ echo '# wlan DNS';for d in ${dns:-}; do echo "nameserver $d"; done; } > "$run/resolv.conf"
+		cp "$run/resolv.conf" "$resolv";chmod 644 "$resolv"
+		state "connected $(/usr/libexec/rapuyama-wlan/wpa_cli -p "$run/ctrl" -i "$interface" status | sed -n 's/^ssid=//p')";;
+esac
+exit 0

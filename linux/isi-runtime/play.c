@@ -2,10 +2,12 @@
 #define _GNU_SOURCE
 #include <alsa/asoundlib.h>
 #include <vorbis/vorbisfile.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/file.h>
 static volatile sig_atomic_t stopped;
 static void stop(int sig)
 {
@@ -21,6 +23,12 @@ int main(int argc, char **argv)
     {
         fputs("usage: modem-play [ring|notification|alarm] FILE.ogg\n", stderr);
         return 2;
+    }
+    if (!strcmp(device, "ring") || !strcmp(device, "alarm"))
+    {
+        int speaker = open("/run/rapuyama-audio/speaker", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (speaker >= 0)
+            flock(speaker, LOCK_SH);
     }
     OggVorbis_File input;
     if (ov_fopen(argv[argc - 1], &input) < 0)

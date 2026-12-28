@@ -883,6 +883,31 @@ static int mdi_pump(void){
 	return mdi_forward();
 }
 
+static volatile uint8_t *const radio_clock_state=(void *)0xc682678a;
+static uint8_t radio_clocks,radio_clock_queue[8],radio_clock_head,radio_clock_tail;
+static void radio_clock_service(void){
+	int (*request)(uint32_t,uint32_t,uint32_t)=(void *)0xc62cc29d;
+	if(*radio_clock_state==1){*radio_clock_state=0;puts("radio clock: DSP done");}
+	if(radio_clock_head==radio_clock_tail || *radio_clock_state){return;}
+	uint8_t next=radio_clock_queue[radio_clock_tail&7],id=next>>1,on=next&1;
+	*radio_clock_state=2;
+	if(request(0x100|id,on,2)){*radio_clock_state=0;return;}
+	radio_clock_tail++;
+	printf("radio clock %u %s\n",id,on ? "on" : "off");
+}
+static int radio_clock_frame(const uint8_t *frame,size_t size){
+	if(frame[3]!=0xfe){return 0;}
+	if(size<11 || (frame[9]!=2 && frame[9]!=4) || frame[10]>1){return 1;}
+	uint8_t bit=1<<frame[9];
+	if(!!(radio_clocks&bit)==frame[10]){puts("radio clock: unchanged");return 1;}
+	if((uint8_t)(radio_clock_head-radio_clock_tail)>=8){return 1;}
+	uint8_t was=radio_clocks;
+	radio_clocks^=bit;
+	if(!was==!radio_clocks){puts("radio clock: unchanged");return 1;}
+	radio_clock_queue[radio_clock_head++&7]=2<<1|frame[10];
+	return 1;
+}
+
 static int drain(int backend){
 	void *(*receive_packet)(void)=(void *)0xc62be89d;
 	void (*free_packet)(void *)=(void *)0xc62c8579;
@@ -1017,13 +1042,16 @@ static int live(int backend,int probe_dev,int probe_res){
 			if(n>0){
 				if(n<10 || ((unsigned)frame[4]|(unsigned)frame[5]<<8)+6!=(unsigned)n){return 1;}
 				isi_trace_record(3,NULL,frame,n);
-				void *p=allocate(n);if(!p){return 1;}
-				memcpy(p,frame,n);send_packet(p);
+				if(!radio_clock_frame(frame,n)){
+					void *p=allocate(n);if(!p){return 1;}
+					memcpy(p,frame,n);send_packet(p);
+				}
 				if(isi_sim_embedded() || os_timer_live || sbif_attached){firmware_services();}
 				if(mdi_pump()){return 1;}
 			}
 		}
-		if(drain(backend)){return 1;}
+		radio_clock_service();
+		if(mdi_forward() || drain(backend)){return 1;}
 		if(gprs_diag_enabled){isi_gprs_diag_report();}
 		alarm(0);
 		if(snapshot_request){snapshot_request=0;if(snapshot()){return 1;}}

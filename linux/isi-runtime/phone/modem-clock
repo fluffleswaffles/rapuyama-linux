@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+case "${1:-}" in wlan) id=02;;bt) id=04;;*) echo 'usage: modem-clock wlan|bt on|off' >&2;exit 2;;esac
+case "${2:-}" in on) state=01;;off) state=00;;*) echo 'usage: modem-clock wlan|bt on|off' >&2;exit 2;;esac
+log=/tmp/isasw.log
+answers(){ grep -cE "^radio clock: (DSP done|unchanged)" "$log" || true; }
+before=$(answers)
+timeout 1 /usr/libexec/rapuyama-modem/phonet-test --send fe "$id$state" > /dev/null 2>&1 || true
+n=0
+while test "$n" -lt 20; do
+	test "$(answers)" -gt "$before" && exit 0
+	sleep 0.1;n=$((n+1))
+done
+echo 'modem-clock: no answer from the DSP' >&2
+exit 1

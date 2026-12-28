@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/time.h>
 #include <sys/stat.h>
 #include <sys/resource.h>
@@ -37,6 +38,7 @@
 #define CAPTURE_FRAMES 48000u
 #endif
 #define STATE "/run/rapuyama-audio"
+#define HEADSET "/run/bt/audio"
 
 static volatile sig_atomic_t stopped;
 static void stop(int sig)
@@ -855,6 +857,55 @@ static int fill_live(unsigned char *ring, unsigned pos, unsigned count, struct s
 	fill(ring, pos, block, count, 0, count);
 	return 0;
 }
+static int speaker_held(void)
+{
+	static int fd = -1;
+
+	if (fd < 0)
+		fd = open(STATE "/speaker", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	if (fd < 0)
+		return 0;
+	if (flock(fd, LOCK_EX | LOCK_NB))
+		return errno == EWOULDBLOCK;
+	flock(fd, LOCK_UN);
+	return 0;
+}
+static double headset_retry;
+static int headset_there(void)
+{
+	return now() >= headset_retry && !access(HEADSET, F_OK) && !speaker_held();
+}
+static int headset_open(void)
+{
+	struct sockaddr_un addr = {.sun_family = AF_UNIX, .sun_path = HEADSET};
+	if (!headset_there())
+		return -1;
+	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	if (fd >= 0 && connect(fd, (void *)&addr, sizeof(addr)))
+	{
+		close(fd);
+		fd = -1;
+	}
+	return fd;
+}
+static int play_headset(int fd, struct source *in)
+{
+	int16_t pcm[480];
+	unsigned blocks = 0;
+	int r;
+	while (!stopped && (r = source_block(in, pcm)) > 0)
+	{
+		if (send(fd, pcm, sizeof(pcm), MSG_NOSIGNAL) != sizeof(pcm))
+		{
+			headset_retry = now() + 10;
+			puts("HEADSET lost");
+			return 0;
+		}
+		if (++blocks % 100 == 0 && speaker_held())
+			return 0;
+	}
+	return stopped ? 0 : r;
+}
 static int play(struct session *s, unsigned char *ring, struct source *in)
 {
 	unsigned writepos = PREFILL, lastread = 0, stalls = 0;
@@ -868,6 +919,8 @@ static int play(struct session *s, unsigned char *ring, struct source *in)
 		if (t - jack_at >= 0.5)
 		{
 			jack_at = t;
+			if (headset_there())
+				return 0;
 			int plugged = jack_plugged();
 			if (plugged != jack_state)
 			{
@@ -1106,6 +1159,20 @@ int main(int argc, char **argv)
 		if (speech_active())
 		{
 			snd_pcm_drop(in.pcm);
+			continue;
+		}
+		int headset = headset_open();
+		if (headset >= 0)
+		{
+			puts("HEADSET stream");
+			int r = play_headset(headset, &in);
+			close(headset);
+			snd_pcm_drop(in.pcm);
+			if (r < 0)
+			{
+				result = 1;
+				break;
+			}
 			continue;
 		}
 		if (save_state(boot, s.owner, address, 0))
